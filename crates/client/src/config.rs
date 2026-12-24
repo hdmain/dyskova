@@ -98,7 +98,7 @@ impl Config {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             #[cfg(windows)]
             Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-                bail!("open the terminal as administrator to manage Dyskova")
+                bail!(AS_ADMINISTRATOR)
             }
             Err(e) => Err(e).with_context(|| format!("cannot read {}", path.display())),
         }
@@ -113,9 +113,13 @@ impl Config {
         options.write(true).create(true).truncate(true);
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let mut file = options
-            .open(&tmp)
-            .with_context(|| format!("cannot write to data folder {}", dir.display()))?;
+        let mut file = options.open(&tmp).map_err(|e| {
+            #[cfg(windows)]
+            if e.kind() == std::io::ErrorKind::PermissionDenied {
+                return anyhow::anyhow!(AS_ADMINISTRATOR);
+            }
+            anyhow::Error::from(e).context(format!("cannot write to data folder {}", dir.display()))
+        })?;
         file.write_all(toml::to_string_pretty(self)?.as_bytes())?;
         file.sync_all()?;
         drop(file);
@@ -141,6 +145,9 @@ impl Config {
         Ok(())
     }
 }
+
+#[cfg(windows)]
+const AS_ADMINISTRATOR: &str = "open the terminal as administrator to manage Dyskova";
 
 pub fn create_data_dir(dir: &Path) -> Result<()> {
     #[cfg(windows)]

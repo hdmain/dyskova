@@ -5,8 +5,8 @@
 #   dyskova-server pair USER                         (on the server, shows a code)
 #   scripts\test-windows.ps1 -Server HOST:PORT -Code CODE [-Transport tcp]
 #
-# The user needs exactly one disk with 100 MB of free space. A file "large.bin" is
-# written there.
+# The user needs exactly one disk with 100 MB of free space. A file "large-NUMBER.bin"
+# is written there.
 param(
     [Parameter(Mandatory)] [string] $Server,
     [Parameter(Mandatory)] [string] $Code,

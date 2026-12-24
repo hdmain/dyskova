@@ -33,10 +33,12 @@ quinn.workspace = true
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 rusqlite.workspace = true
 rustls.workspace = true
+rustls-platform-verifier = "0.7"
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 subtle.workspace = true
+suppaftp = { version = "13.1", default-features = false, features = ["deprecated", "tokio-rustls-aws-lc-rs"] }
 thiserror.workspace = true
 tokio.workspace = true
 tokio-rustls.workspace = true

@@ -801,13 +801,15 @@ mod tests {
             let data: Vec<u8> = (0..64u32 << 20)
                 .map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8 ^ (i >> 22) as u8)
                 .collect();
-            let f = drive.create(r"\large.bin", false).unwrap();
+            // The disk may still have the file of an earlier run.
+            let name = format!(r"\large-{}.bin", dyskova_common::now_ns());
+            let f = drive.create(&name, false).unwrap();
             for (i, part) in data.chunks(1 << 20).enumerate() {
                 let offset = (i as u64) << 20;
                 drive.0.write(f.clone(), part, WriteMode::Normal { offset }).unwrap();
             }
             drive.0.close(f);
-            let (f, _) = drive.open(r"\LARGE.BIN").unwrap();
+            let (f, _) = drive.open(&name.to_uppercase()).unwrap();
             let mut middle = vec![0; 100_000];
             assert_eq!(drive.0.read(f.clone(), &mut middle, 30_000_000).unwrap(), 100_000);
             assert!(middle == data[30_000_000..30_100_000]);

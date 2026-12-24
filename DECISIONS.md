@@ -66,6 +66,15 @@
   for the whole tree, so an alias to a local folder next to an external one is refused too.
 - **WebDAV and Google Drive folders are created one at a time.** Parallel creation fails
   with WebDAV and would make duplicate folders in Google Drive.
+- **FTP needs TLS**, like every other provider: plain `ftp://` would send the password
+  readable, so it is only accepted for the server's own machine. `ftps://host` upgrades the
+  connection on port 21, and port 990 is encrypted from the start.
+- **FTP does not use OpenDAL.** Its FTP service takes every refused read for a missing
+  file, opens up to 64 connections, leaves interrupted uploads behind and cannot replace
+  files on some servers. Ours is built on `suppaftp`, the library OpenDAL uses too. Uploads
+  get their final name only when they are complete, at most four connections are open, and
+  a missing file is confirmed with a listing. FTP cannot confirm that data is on the disk
+  of the server, only that it arrived.
 - **Google Drive uses an OAuth client of the user.** Dyskova ships no shared client.
 
 ## Backup and restore

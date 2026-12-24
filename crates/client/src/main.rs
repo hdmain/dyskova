@@ -283,6 +283,8 @@ async fn execute(command: Command, dir: PathBuf) -> Result<()> {
             if config.server.is_some() && !config.mounts.is_empty() {
                 bail!("this device is already paired; remove its mounts before pairing again");
             }
+            // The code works only once, so find out now whether the result can be kept.
+            config.save(&dir)?;
             let code = match code {
                 Some(c) => c,
                 None => {

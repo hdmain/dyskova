@@ -2,7 +2,7 @@
 # First start:               docker exec dyskova-server dyskova-server setup-code
 services:
   dyskova-server:
-    image: dyskova-server:0.1.0
+    image: dyskova-server:0.2.0
     container_name: dyskova-server
     restart: unless-stopped
     read_only: true

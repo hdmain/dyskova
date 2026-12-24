@@ -49,25 +49,40 @@ impl RemoteStore {
     }
 }
 
-/// Unencrypted HTTP is only acceptable when it never leaves this machine.
-pub fn check_endpoint(url: &str) -> Result<()> {
-    let (scheme, rest) = url.split_once("://").context("the address must start with https://")?;
+/// Splits an address into whether it is encrypted, the host and the port. An
+/// unencrypted one is only acceptable when it never leaves this machine.
+pub fn parse_endpoint<'a>(
+    url: &'a str,
+    secure: &str,
+    plain: &str,
+) -> Result<(bool, &'a str, Option<u16>)> {
+    let wrong = || format!("the address must start with {secure}://");
+    let (scheme, rest) = url.split_once("://").with_context(wrong)?;
     let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
     if host.is_empty() || host.contains('@') {
         bail!("the address must contain a host name and no user name");
     }
-    let name = match host.strip_prefix('[') {
-        Some(v6) => v6.split(']').next().unwrap_or_default(),
-        None => host.rsplit_once(':').map_or(host, |(name, _)| name),
+    let (name, port) = match host.strip_prefix('[') {
+        Some(v6) => {
+            let (name, rest) = v6.split_once(']').context("the address has no closing ']'")?;
+            (name, rest.strip_prefix(':'))
+        }
+        None => host.rsplit_once(':').map_or((host, None), |(name, port)| (name, Some(port))),
     };
+    let port = port.map(str::parse).transpose().context("the port in the address is invalid")?;
     let local = name.eq_ignore_ascii_case("localhost")
         || name.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
-    match scheme {
-        "https" => Ok(()),
-        "http" if local => Ok(()),
-        "http" => bail!("unencrypted http:// is only allowed for this machine itself"),
-        _ => bail!("the address must start with https://"),
+    if scheme == secure || (scheme == plain && local) {
+        Ok((scheme == secure, name, port))
+    } else if scheme == plain {
+        bail!("unencrypted {plain}:// is only allowed for this machine itself; use {secure}://")
+    } else {
+        bail!(wrong())
     }
+}
+
+pub fn check_endpoint(url: &str) -> Result<()> {
+    parse_endpoint(url, "https", "http").map(drop)
 }
 
 #[async_trait]

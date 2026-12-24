@@ -427,6 +427,11 @@ const KINDS = {
     { name: 'folder', label: 'Folder on the server' },
     { name: 'username', label: 'User name', required: true },
     { name: 'password', label: 'Password', type: 'password', secret: true, hint: 'Use an app password if the provider offers one.' }] },
+  ftp: { title: 'FTP with TLS', external: true, fields: () => [
+    { name: 'endpoint', label: 'Address', required: true, placeholder: 'ftps://ftp.example.com', hint: 'Add :990 if the server encrypts from the start.' },
+    { name: 'folder', label: 'Folder on the server', placeholder: 'dyskova' },
+    { name: 'username', label: 'User name', required: true },
+    { name: 'password', label: 'Password', type: 'password', secret: true }] },
   gdrive: { title: 'Google Drive', external: true, fields: () => [
     { name: 'folder', label: 'Folder in the drive', value: 'dyskova' },
     { name: 'client_id', label: 'Client ID', required: true, hint: 'From your own OAuth client in the Google Cloud console.' },
@@ -454,7 +459,7 @@ function storageFields(kind, stores, config) {
 function describe(x) {
   const c = x.config;
   if (!c) return '–';
-  return { local: () => c.path, s3: () => `${c.endpoint} / ${c.bucket}${c.prefix ? ` / ${c.prefix}` : ''}`, webdav: () => `${c.endpoint}${c.folder ? ` / ${c.folder}` : ''}`, gdrive: () => `Google Drive / ${c.folder}`,
+  return { local: () => c.path, s3: () => `${c.endpoint} / ${c.bucket}${c.prefix ? ` / ${c.prefix}` : ''}`, webdav: () => `${c.endpoint}${c.folder ? ` / ${c.folder}` : ''}`, ftp: () => `${c.endpoint}${c.folder ? ` / ${c.folder}` : ''}`, gdrive: () => `Google Drive / ${c.folder}`,
     crypt: () => `on ${c.storage}`, compress: () => `on ${c.storage}, level ${c.level}`, chunker: () => `on ${c.storage}, ${bytes(c.part_size)}`, alias: () => `${c.storage} / ${c.path}`,
     union: () => `${c.storages.join(' + ')} (${{ mfs: 'most free space', ff: 'first with room', all: 'mirror' }[c.policy]})`,
     combine: () => Object.entries(c.folders).map(([f, n]) => `${f} = ${n}`).join(', ') }[x.kind]();

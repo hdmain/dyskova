@@ -5,19 +5,38 @@ Work happens in five stages, one commit each. To resume, read this file, then
 
 | Stage | Content | State |
 | --- | --- | --- |
-| 1 | Server, client, protocol, pairing, FUSE cache, local storage | done, tested in a local Linux distro |
-| 2 | crypt, S3, metadata backup and restore | done, tested in a local Linux distro |
-| 3 | Web panel | done, tested in a local Linux distro |
-| 4 | union, chunker, compress, combine, alias, WebDAV, Google Drive | done, tested in a local Linux distro; Google Drive untested |
+| 1 | Server, client, protocol, pairing, FUSE cache, local storage | done, tested |
+| 2 | crypt, S3, metadata backup and restore | done, tested |
+| 3 | Web panel | done, tested |
+| 4 | union, chunker, compress, combine, alias, WebDAV, Google Drive | done, tested; Google Drive untested |
 | 5 | Windows client, installers | done; tested except mounting on Windows, see below |
 
 ## Where tests ran
 
-- **Test server `192.168.0.154`: nothing deployed or tested yet.** The login is
-  refused: `Permission denied (publickey,password)`. The public key of this PC is
-  not installed there. Login is retried at every stage.
-- Substitute: a separate WSL distro named `dyskova-test` (Debian 13, systemd, FUSE)
-  on the development PC. Results below come from there.
+- **Test server** (Debian 13, x86_64), after all stages were finished:
+  `scripts/deploy-test.sh` twice, then all six suites, 178 checks pass. The login was
+  refused while the stages were being built. The server also runs other services, so the
+  suites ran two at a time, and the browser suite ran in a container. Dyskova stays
+  installed there and waits for its setup in the web panel.
+- **Windows 11 client against that server** over the local network:
+  `scripts/test-windows.ps1` passes over QUIC and over TCP.
+- During development: a separate WSL distro named `dyskova-test` (Debian 13, systemd,
+  FUSE) on the development PC. The results of the stages below come from there.
+
+## Version 0.2.0: FTP storage
+
+| Command | Result |
+| --- | --- |
+| `scripts/check.sh` | fmt and clippy clean, 67 tests pass on Linux, 31 on Windows |
+| `scripts/test-ftp.sh` | vsftpd, ProFTPD and Pure-FTPd pass, all with TLS and required session reuse |
+| `tests/e2e/07_ftp.sh` | 22 checks pass: encryption, eviction, `kill -9` with an outage, deletion, restore |
+| all other suites | pass, 05_web with one more check for the FTP form |
+
+Untested: FTP over IPv6, implicit TLS on port 990, and FTP servers on Windows (only the
+format of their listings has a unit test).
+
+`dyskova pair` now finds out whether it can save the result before it uses up the code.
+On Windows without administrator rights the code was lost before.
 
 ## Stage 1 results
 
@@ -101,7 +120,7 @@ Not tested:
   rights to install. The functions WinFsp calls are tested, WinFsp calling them is not.
 - **The MSI on Windows itself.** Windows Installer unpacks it, but a real installation needs
   administrator rights. Install, upgrade and removal ran in Wine.
-- **QUIC from Windows** (WSL forwards only TCP), Windows on ARM.
+- Windows on ARM.
 - **ARM64 hardware** and the ARM64 Docker image. The programs in it ran in emulation.
 
 Found and fixed at this stage: after a restore, a client that opened two connections at the
@@ -114,7 +133,9 @@ the fix, none of 98 after it).
 scripts/check.sh                                   # fmt, clippy, unit tests
 DYSKOVA_TARGET=local scripts/deploy-test.sh        # on the machine itself, as root
 DYSKOVA_TARGET=local scripts/e2e.sh                # all suites, or: e2e.sh 02
-DYSKOVA_SSH=root@192.168.0.154 scripts/deploy-test.sh
+DYSKOVA_SSH=root@HOST scripts/deploy-test.sh
+E2E_JOBS=2 scripts/e2e.sh 01 02 03 04 06           # two at a time on a busy machine
+scripts/e2e-web-container.sh                       # browser suite without installing Chromium
 scripts/package.sh                                 # packages and images into dist/
 scripts/package-msi.sh dyskova.exe                 # Windows installer
 tests/packages/deb.sh ubuntu:22.04                 # also docker.sh and msi.sh

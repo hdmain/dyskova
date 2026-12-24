@@ -13,7 +13,7 @@ programs ─ FUSE / WinFsp ─ client with cache ══ QUIC or TCP, TLS 1.3 ═
 
 - **Server** (Linux, x86_64 and ARM64): metadata, encryption, storage providers, web panel.
 - **Client** (Linux and Windows): background service and the command `dyskova`.
-- **Storage:** local folders, S3, WebDAV, Google Drive.
+- **Storage:** local folders, S3, WebDAV, FTP with TLS, Google Drive.
 
 [PROGRESS.md](PROGRESS.md) lists what was tested and what was not.
 [DECISIONS.md](DECISIONS.md) explains why things work the way they do.
@@ -24,14 +24,14 @@ Debian 12 or newer, or Ubuntu 22.04 or newer. Build the packages first
 ([below](#build)), then:
 
 ```sh
-sudo apt install ./dyskova-server_0.1.0_amd64.deb     # or _arm64.deb
+sudo apt install ./dyskova-server_0.2.0_amd64.deb     # or _arm64.deb
 sudo -u dyskova dyskova-server setup-code
 ```
 
 Or with Docker:
 
 ```sh
-docker load -i dyskova-server_0.1.0_amd64.docker.tar
+docker load -i dyskova-server_0.2.0_amd64.docker.tar
 docker compose -f packaging/compose.yaml up -d
 docker exec dyskova-server dyskova-server setup-code
 ```
@@ -62,6 +62,13 @@ sudo systemctl edit dyskova-server      # add the two lines below
 sudo systemctl restart dyskova-server
 ```
 
+### FTP
+
+Use `ftps://HOST`, or `ftps://HOST:990` if the server encrypts from the start. The server
+needs a certificate that this machine trusts; add one of your own with
+`update-ca-certificates`. Plain FTP to another machine is refused, because it would send
+your password readable. Dyskova uses at most four connections at once.
+
 ### Google Drive
 
 Google Drive needs an OAuth client of your own:
@@ -80,7 +87,7 @@ app in the console. Google Drive was not tested with a real account.
 ### Linux
 
 ```sh
-sudo apt install ./dyskova-client_0.1.0_amd64.deb
+sudo apt install ./dyskova-client_0.2.0_amd64.deb
 sudo install -d -o "$USER" /mnt/dyskova
 sudo systemctl enable --now "dyskova-client@$USER"
 ```
@@ -88,7 +95,7 @@ sudo systemctl enable --now "dyskova-client@$USER"
 ### Windows
 
 1. Install [WinFsp](https://winfsp.dev). Dyskova uses its driver to show the drive.
-2. Install `dyskova-client_0.1.0_x64.msi`. It adds the service *Dyskova*. The installer is
+2. Install `dyskova-client_0.2.0_x64.msi`. It adds the service *Dyskova*. The installer is
    not signed, so Windows shows a warning.
 3. Use the commands below in a terminal opened **as administrator**.
 
@@ -179,6 +186,10 @@ Keep these outside the server: the **recovery key** or the encryption password, 
    ```
 
    ```json
+   {"kind":"ftp","endpoint":"ftps://ftp.example.com","folder":"dyskova","username":"me","password":"…"}
+   ```
+
+   ```json
    {"kind":"gdrive","folder":"dyskova","client_id":"…","client_secret":"…","refresh_token":"…"}
    ```
 
@@ -236,12 +247,14 @@ scripts/package-msi.sh target/release/dyskova.exe    # on Linux or WSL
 scripts/check.sh                                     # format, lints, unit tests
 scripts/deploy-test.sh                               # installs on the test server over SSH
 scripts/e2e.sh                                       # end-to-end tests there; e2e.sh 02 for one suite
+scripts/e2e-web-container.sh                         # browser suite in a container, if Chromium is missing there
 tests/packages/deb.sh debian:13                      # install, upgrade, remove, purge in a container
 tests/packages/docker.sh                             # server image
+scripts/test-ftp.sh                                  # FTP storage against three real servers in containers
 scripts/test-windows.ps1 -Server HOST:PORT -Code CODE
 ```
 
-`DYSKOVA_SSH=root@host` selects the test server, and `DYSKOVA_TARGET=local` tests the
+`DYSKOVA_SSH=root@host` selects the test server (it can stand in `.dyskova-test.env`), and `DYSKOVA_TARGET=local` tests the
 machine itself. The scripts use SSH keys and never ask for a password. They can be run
 repeatedly and do not touch existing data.
 

@@ -7,6 +7,7 @@ pub mod chunker;
 pub mod combine;
 pub mod compress;
 pub mod crypt;
+pub mod ftp;
 #[cfg(test)]
 mod layer_tests;
 pub mod local;
@@ -101,6 +102,14 @@ pub enum StorageConfig {
         username: String,
         password: String,
     },
+    /// An FTP server with TLS.
+    Ftp {
+        endpoint: String,
+        #[serde(default)]
+        folder: String,
+        username: String,
+        password: String,
+    },
     /// Google Drive, with an OAuth client of the user.
     Gdrive {
         #[serde(default)]
@@ -141,6 +150,7 @@ impl StorageConfig {
             Self::Local { .. } => "local",
             Self::S3 { .. } => "s3",
             Self::Webdav { .. } => "webdav",
+            Self::Ftp { .. } => "ftp",
             Self::Gdrive { .. } => "gdrive",
             Self::Chunker { .. } => "chunker",
             Self::Compress { .. } => "compress",
@@ -153,7 +163,10 @@ impl StorageConfig {
 
     /// Whether objects leave this server.
     pub fn is_external(&self) -> bool {
-        matches!(self, Self::S3 { .. } | Self::Webdav { .. } | Self::Gdrive { .. })
+        matches!(
+            self,
+            Self::S3 { .. } | Self::Webdav { .. } | Self::Ftp { .. } | Self::Gdrive { .. }
+        )
     }
 
     /// Position of layers whose order matters: chunker, compress, crypt.
@@ -176,7 +189,11 @@ impl StorageConfig {
             | Self::Alias { storage, .. } => vec![storage],
             Self::Union { storages, .. } => storages.iter().map(String::as_str).collect(),
             Self::Combine { folders } => folders.values().map(String::as_str).collect(),
-            Self::Local { .. } | Self::S3 { .. } | Self::Webdav { .. } | Self::Gdrive { .. } => {
+            Self::Local { .. }
+            | Self::S3 { .. }
+            | Self::Webdav { .. }
+            | Self::Ftp { .. }
+            | Self::Gdrive { .. } => {
                 vec![]
             }
         }
@@ -186,7 +203,7 @@ impl StorageConfig {
     fn secrets(&mut self) -> Vec<&mut String> {
         match self {
             Self::S3 { secret_key, .. } => vec![secret_key],
-            Self::Webdav { password, .. } => vec![password],
+            Self::Webdav { password, .. } | Self::Ftp { password, .. } => vec![password],
             Self::Gdrive { client_secret, refresh_token, .. } => vec![client_secret, refresh_token],
             _ => vec![],
         }
@@ -219,6 +236,7 @@ impl StorageConfig {
                 a == b && pa.trim_matches('/') == pb.trim_matches('/')
             }
             (Self::Webdav { folder: a, .. }, Self::Webdav { folder: b, .. })
+            | (Self::Ftp { folder: a, .. }, Self::Ftp { folder: b, .. })
             | (Self::Gdrive { folder: a, .. }, Self::Gdrive { folder: b, .. }) => {
                 a.trim_matches('/') == b.trim_matches('/')
             }
@@ -239,6 +257,9 @@ impl StorageConfig {
                 if username.is_empty() || password.is_empty() {
                     bail!("username and password are required");
                 }
+            }
+            Self::Ftp { endpoint, folder, username, password } => {
+                ftp::check(endpoint, folder, username, password)?;
             }
             Self::Gdrive { client_id, client_secret, refresh_token, .. } => {
                 if client_id.is_empty() || client_secret.is_empty() || refresh_token.is_empty() {
@@ -527,6 +548,9 @@ pub fn build(config: &StorageConfig, cx: &BuildContext<'_>) -> Result<SharedStor
                 .disable_depth_infinity(true)
                 .disable_create_dir(true);
             Arc::new(remote::RemoteStore::with_folders(opendal::Operator::new(webdav)?))
+        }
+        StorageConfig::Ftp { endpoint, folder, username, password } => {
+            Arc::new(ftp::FtpStore::new(endpoint, folder, username, password)?)
         }
         StorageConfig::Gdrive { folder, client_id, client_secret, refresh_token } => {
             let gdrive = opendal::services::Gdrive::default()
