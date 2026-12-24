@@ -2,6 +2,7 @@
 
 use crate::config::{Config, MountConfig};
 use crate::engine::{DEFAULT_WRITE_STALL, Engine};
+#[cfg(not(windows))]
 use crate::error::FsError;
 use crate::ipc::{Answer, Command, DiskStatus, Handler};
 use crate::remote::Remote;
@@ -16,10 +17,10 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
+#[cfg(windows)]
+use crate::folder as frontend;
 #[cfg(target_os = "linux")]
 use crate::fuse as frontend;
-#[cfg(windows)]
-use crate::winfs as frontend;
 
 struct Disk {
     config: MountConfig,
@@ -29,6 +30,11 @@ struct Disk {
 }
 
 impl Disk {
+    /// Whether the folder was deleted, so it has to be created again.
+    fn is_broken(&self) -> bool {
+        cfg!(windows) && !self.mounted.as_ref().is_some_and(frontend::Mounted::alive)
+    }
+
     fn stop(mut self) {
         // Unmounting waits for programs that use the disk, so it must not
         // block the async runtime.
@@ -75,6 +81,7 @@ impl Daemon {
             let mut disks = self.disks.lock();
             let keep = |d: &Disk| {
                 !restart
+                    && !d.is_broken()
                     && config.mounts.iter().any(|m| {
                         // A changed cache limit does not need a remount.
                         MountConfig { cache_limit: d.config.cache_limit, ..m.clone() } == d.config
@@ -110,6 +117,8 @@ impl Daemon {
         for mount in &config.mounts {
             if let Some(disk) = self.disks.lock().get_mut(&mount.disk) {
                 disk.engine.store.lock().set_limit(mount.cache_limit)?;
+                #[cfg(windows)]
+                disk.mounted.iter().for_each(|m| m.set_limit(mount.cache_limit));
                 disk.config = mount.clone();
                 continue;
             }
@@ -164,7 +173,15 @@ impl Daemon {
         self.disks.lock().values().map(|d| (d.config.name.clone(), d.engine.clone())).collect()
     }
 
+    #[cfg(windows)]
+    fn waiters(&self) -> Vec<(String, frontend::Waiter)> {
+        let disks = self.disks.lock();
+        let waiter = |d: &Disk| Some((d.config.name.clone(), d.mounted.as_ref()?.waiter()));
+        disks.values().filter_map(waiter).collect()
+    }
+
     /// Splits an absolute path into the disk and the path inside of it.
+    #[cfg(not(windows))]
     fn locate(&self, path: &Path) -> Result<(Arc<Engine>, String)> {
         for disk in self.disks.lock().values() {
             if let Ok(rest) = path.strip_prefix(&disk.config.mountpoint) {
@@ -173,6 +190,35 @@ impl Daemon {
             }
         }
         bail!("{} is not on a Dyskova disk", path.display())
+    }
+
+    #[cfg(not(windows))]
+    fn set_pin(&self, path: &Path, pin: bool) -> Result<()> {
+        let (engine, inside) = self.locate(path)?;
+        let node = engine.resolve(&inside)?;
+        match engine.set_pin(node.ino, pin) {
+            Err(FsError::NoSpace) => {
+                bail!("pinned files may use at most 90 % of the cache; raise its limit")
+            }
+            other => Ok(other?),
+        }
+    }
+
+    fn pins(&self) -> Result<Vec<String>> {
+        let mut paths = Vec::new();
+        #[cfg(windows)]
+        for (_, waiter) in self.waiters() {
+            paths.extend(waiter.pins()?.iter().map(|p| p.display().to_string()));
+        }
+        #[cfg(not(windows))]
+        for disk in self.disks.lock().values() {
+            let i = disk.engine.store.lock();
+            for node in i.pins()? {
+                let full = frontend::outside(&disk.config.mountpoint, &i.path(&node)?);
+                paths.push(full.display().to_string());
+            }
+        }
+        Ok(paths)
     }
 
     fn status(&self) -> Result<Vec<DiskStatus>> {
@@ -190,6 +236,7 @@ impl Daemon {
                     problem: Some(problem.clone()),
                     virtual_size: 0,
                     used: 0,
+                    receiving: 0,
                     stats: ClientStats { cache_limit: mount.cache_limit, ..Default::default() },
                     problems: Vec::new(),
                 })
@@ -201,6 +248,7 @@ impl Daemon {
             .map(|d| {
                 let space = d.engine.space();
                 let offline = d.engine.remote.offline_reason();
+                let receiving = d.engine.outside.lock().map_or(0, |o| o.receiving);
                 Ok(DiskStatus {
                     name: d.config.name.clone(),
                     mountpoint: d.config.mountpoint.clone(),
@@ -209,6 +257,7 @@ impl Daemon {
                     problem: offline.or_else(|| d.engine.sync_error.lock().clone()),
                     virtual_size: space.total,
                     used: space.used,
+                    receiving,
                     stats: sync::stats(&d.engine)?,
                     problems: d.engine.store.lock().problems()?,
                 })
@@ -219,36 +268,34 @@ impl Daemon {
 
     async fn execute(&self, command: Command) -> Result<Answer> {
         let ok = |message: String| Ok(Answer::Done { message });
+        if !matches!(command, Command::Reload | Command::Status) {
+            // Right after the start the disks are not there yet.
+            drop(self.reloading.lock().await);
+        }
         match command {
-            Command::Status => Ok(Answer::Status { disks: self.status()? }),
+            Command::Status => {
+                let paired = self.loaded.lock().server.is_some();
+                Ok(Answer::Status { paired, disks: self.status()? })
+            }
             Command::Reload => {
                 let _guard = self.reloading.lock().await;
                 tokio::task::block_in_place(|| self.reload())?;
                 ok("configuration applied".into())
             }
             Command::Pin { path, pin } => {
-                let (engine, inside) = self.locate(&path)?;
-                let node = engine.resolve(&inside, cfg!(windows))?;
-                match engine.set_pin(node.ino, pin) {
-                    Err(FsError::NoSpace) => {
-                        bail!("pinned files may use at most 90 % of the cache; raise its limit")
-                    }
-                    other => other?,
+                #[cfg(windows)]
+                {
+                    let waiters = self.waiters();
+                    let found = waiters.iter().find(|(_, w)| w.has(&path));
+                    let (_, waiter) = found
+                        .with_context(|| format!("{} is not on a Dyskova disk", path.display()))?;
+                    tokio::task::block_in_place(|| waiter.pin(&path, pin))?;
                 }
+                #[cfg(not(windows))]
+                self.set_pin(&path, pin)?;
                 ok(format!("{} {}", if pin { "pinned" } else { "unpinned" }, path.display()))
             }
-            Command::Pins => {
-                let mut paths = Vec::new();
-                for disk in self.disks.lock().values() {
-                    let i = disk.engine.store.lock();
-                    for node in i.pins()? {
-                        let inside = i.path(&node)?;
-                        let full = frontend::outside(&disk.config.mountpoint, &inside);
-                        paths.push(full.display().to_string());
-                    }
-                }
-                Ok(Answer::Paths { paths })
-            }
+            Command::Pins => Ok(Answer::Paths { paths: self.pins()? }),
             Command::Trash { disk } => {
                 let engine = self.engine(&disk)?;
                 Ok(Answer::Trash { entries: engine.remote.trash(engine.disk).await? })
@@ -259,15 +306,28 @@ impl Daemon {
                 ok("restored".into())
             }
             Command::Flush { timeout_secs } => {
+                let timeout = Duration::from_secs(timeout_secs);
+                #[cfg(windows)]
+                let deadline = std::time::Instant::now() + timeout;
+                #[cfg(windows)]
+                for (name, waiter) in self.waiters() {
+                    waiter.collected(false, deadline).await.with_context(|| name)?;
+                }
                 for (name, engine) in self.engines() {
-                    sync::flush(&engine, Duration::from_secs(timeout_secs))
-                        .await
-                        .with_context(|| name)?;
+                    sync::flush(&engine, timeout).await.with_context(|| name)?;
+                }
+                #[cfg(windows)]
+                for (name, waiter) in self.waiters() {
+                    waiter.collected(true, deadline).await.with_context(|| name)?;
                 }
                 ok("everything is uploaded".into())
             }
             Command::DropCache => {
                 let mut freed = 0;
+                #[cfg(windows)]
+                for (_, waiter) in self.waiters() {
+                    freed += waiter.free_all().await?;
+                }
                 for (_, engine) in self.engines() {
                     freed += engine.store.lock().drop_clean()?;
                 }
@@ -287,6 +347,7 @@ impl Handler for Daemon {
 pub async fn run(dir: PathBuf, stop: CancellationToken) -> Result<()> {
     crate::config::create_data_dir(&dir)?;
     let daemon = Daemon::new(&dir, stop.clone());
+    let loading = daemon.reloading.lock().await;
     let control = tokio::spawn({
         let (dir, daemon) = (dir.clone(), daemon.clone());
         async move { ipc::serve(&dir, daemon).await }
@@ -297,17 +358,18 @@ pub async fn run(dir: PathBuf, stop: CancellationToken) -> Result<()> {
         return control.await?;
     }
     {
-        let _guard = daemon.reloading.lock().await;
         if let Err(e) = tokio::task::block_in_place(|| daemon.reload()) {
             tracing::error!("some disks could not be mounted: {e:#}");
         }
+        drop(loading);
     }
-    // A drive letter may become free, and WinFsp may be installed later.
+    // The reason may disappear, for example when a drive is connected.
     let retry = async {
         let mut every = tokio::time::interval(Duration::from_secs(30));
         loop {
             every.tick().await;
-            if !daemon.failed.lock().is_empty() {
+            let broken = daemon.disks.lock().values().any(Disk::is_broken);
+            if broken || !daemon.failed.lock().is_empty() {
                 let _guard = daemon.reloading.lock().await;
                 if let Err(e) = tokio::task::block_in_place(|| daemon.reload()) {
                     tracing::debug!("still not mounted: {e:#}");

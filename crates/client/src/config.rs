@@ -37,9 +37,6 @@ pub struct MountConfig {
     /// Let other users of this computer open the files.
     #[serde(default)]
     pub allow_other: bool,
-    /// Windows account that added the disk and may use it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub owner: Option<String>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -96,10 +93,6 @@ impl Config {
                 toml::from_str(&text).with_context(|| format!("{} is invalid", path.display()))
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-            #[cfg(windows)]
-            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-                bail!(AS_ADMINISTRATOR)
-            }
             Err(e) => Err(e).with_context(|| format!("cannot read {}", path.display())),
         }
     }
@@ -114,10 +107,6 @@ impl Config {
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
         let mut file = options.open(&tmp).map_err(|e| {
-            #[cfg(windows)]
-            if e.kind() == std::io::ErrorKind::PermissionDenied {
-                return anyhow::anyhow!(AS_ADMINISTRATOR);
-            }
             anyhow::Error::from(e).context(format!("cannot write to data folder {}", dir.display()))
         })?;
         file.write_all(toml::to_string_pretty(self)?.as_bytes())?;
@@ -132,7 +121,7 @@ impl Config {
     }
 
     pub fn add_mount(&mut self, mount: MountConfig) -> Result<()> {
-        if !mount.mountpoint.is_absolute() && !cfg!(windows) {
+        if !mount.mountpoint.is_absolute() {
             bail!("the mount point must be an absolute path");
         }
         if self.mounts.iter().any(|m| m.mountpoint == mount.mountpoint) {
@@ -146,9 +135,6 @@ impl Config {
     }
 }
 
-#[cfg(windows)]
-const AS_ADMINISTRATOR: &str = "open the terminal as administrator to manage Dyskova";
-
 pub fn create_data_dir(dir: &Path) -> Result<()> {
     #[cfg(windows)]
     crate::windows::create_private_dir(dir)?;
@@ -158,13 +144,12 @@ pub fn create_data_dir(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Default data folder: the one created for the service if there is one.
+/// Default data folder. On Linux the one created for the service if there is one, on Windows
+/// one of the account, because every account has its own folder with files.
 pub fn default_data_dir() -> PathBuf {
     #[cfg(windows)]
     {
-        std::env::var_os("ProgramData")
-            .map_or_else(|| PathBuf::from(r"C:\ProgramData"), PathBuf::from)
-            .join("Dyskova")
+        std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_default().join("Dyskova")
     }
     #[cfg(not(windows))]
     {
@@ -204,10 +189,9 @@ mod tests {
         let mount = MountConfig {
             disk: Id::random(),
             name: "d".into(),
-            mountpoint: if cfg!(windows) { "X:".into() } else { "/mnt/x".into() },
+            mountpoint: if cfg!(windows) { r"C:\x".into() } else { "/mnt/x".into() },
             cache_limit: 1,
             allow_other: false,
-            owner: None,
         };
         config.add_mount(mount.clone()).unwrap();
         assert!(config.add_mount(mount).is_err());

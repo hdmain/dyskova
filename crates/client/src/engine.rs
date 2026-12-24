@@ -1,4 +1,4 @@
-//! File operations of one virtual disk, independent of FUSE and WinFsp.
+//! File operations of one virtual disk, independent of FUSE and Windows.
 
 use crate::error::{FsError, FsResult};
 use crate::remote::{Remote, ServerError};
@@ -29,10 +29,24 @@ pub const DEFAULT_WRITE_STALL: Duration = Duration::from_secs(30);
 
 /// Tells the kernel that something changed behind its back.
 #[derive(Clone, Debug)]
-#[cfg_attr(windows, allow(dead_code, reason = "Windows asks again after a second"))]
 pub enum Invalidate {
     Data(i64),
     Name(i64, String),
+    /// The server lost chunks of this file, so its content has to be sent again.
+    #[cfg(windows)]
+    Lost(i64),
+}
+
+/// What a front end that keeps the content of files itself adds to the statistics.
+#[derive(Clone, Copy, Default)]
+pub struct Outside {
+    pub used: u64,
+    pub limit: u64,
+    pub pinned: u64,
+    pub pending_bytes: u64,
+    pub pending_files: u64,
+    /// Bytes that running downloads still need.
+    pub receiving: u64,
 }
 
 type Invalidator = Arc<dyn Fn(Vec<Invalidate>) + Send + Sync>;
@@ -114,6 +128,8 @@ pub struct Engine {
     fetches: Mutex<HashMap<ChunkHash, Fetch>>,
     downloads: Arc<Semaphore>,
     invalidator: OnceLock<Invalidator>,
+    /// Set when file content is kept outside of the chunk cache.
+    pub outside: Mutex<Option<Outside>>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -196,10 +212,10 @@ impl Engine {
             fetches: Mutex::default(),
             downloads: Arc::new(Semaphore::new(MAX_READAHEAD as usize)),
             invalidator: OnceLock::new(),
+            outside: Mutex::default(),
         }))
     }
 
-    #[cfg_attr(windows, allow(dead_code, reason = "Windows asks again after a second"))]
     pub fn set_invalidator(&self, f: Invalidator) {
         let _ = self.invalidator.set(f);
     }
@@ -259,7 +275,6 @@ impl Engine {
         self.store.lock().node(ino)
     }
 
-    #[cfg_attr(windows, allow(dead_code, reason = "Windows opens files by path"))]
     pub fn lookup(&self, parent: i64, name: &str) -> FsResult<Node> {
         let i = self.store.lock();
         let dir = i.node(parent)?;
@@ -277,13 +292,11 @@ impl Engine {
     }
 
     /// Finds a node by its path inside the disk.
-    pub fn resolve(&self, path: &str, ignore_case: bool) -> FsResult<Node> {
+    pub fn resolve(&self, path: &str) -> FsResult<Node> {
         let i = self.store.lock();
         let mut at = i.node(ROOT_INO)?;
         for part in path.split('/').filter(|p| !p.is_empty()) {
-            let next =
-                if ignore_case { i.child_ignore_case(at.id, part)? } else { i.child(at.id, part)? };
-            at = next.ok_or(FsError::NotFound)?;
+            at = i.child(at.id, part)?.ok_or(FsError::NotFound)?;
         }
         Ok(at)
     }
@@ -305,45 +318,58 @@ impl Engine {
         target: Option<String>,
     ) -> FsResult<Node> {
         check_name(name)?;
-        let node = self.store.lock().tx(|i| {
-            let dir = i.node(parent)?;
-            if dir.kind != Kind::Dir {
-                return Err(FsError::NotDir);
-            }
-            if dir.unlinked {
-                return Err(FsError::NotFound);
-            }
-            if i.child(dir.id, name)?.is_some() {
-                return Err(FsError::Exists);
-            }
-            let mut node = Node {
-                ino: 0,
-                id: Id::random(),
-                parent: dir.id,
-                name: name.to_owned(),
-                kind,
-                mode: mode & 0o7777,
-                mtime_ns: now_ns(),
-                size: target.as_ref().map_or(0, |t| t.len() as u64),
-                content_rev: 0,
-                seq: 0,
-                target,
-                pin: false,
-                unlinked: false,
-                queued: false,
-            };
-            node.ino = i.insert_node(&node)?;
-            i.push_op(&QueuedOp {
-                parent: Some(parent),
-                name: Some(node.name.clone()),
-                mode: Some(node.mode),
-                mtime_ns: Some(node.mtime_ns),
-                target: node.target.clone(),
-                ..QueuedOp::new(node.ino, OpKind::Create)
-            })?;
-            Ok(node)
-        })?;
+        let node = self
+            .store
+            .lock()
+            .tx(|i| Self::insert(i, parent, name, kind, mode, target, now_ns()))?;
         self.push.notify_one();
+        Ok(node)
+    }
+
+    fn insert(
+        i: &mut Inner,
+        parent: i64,
+        name: &str,
+        kind: Kind,
+        mode: u32,
+        target: Option<String>,
+        mtime_ns: i64,
+    ) -> FsResult<Node> {
+        let dir = i.node(parent)?;
+        if dir.kind != Kind::Dir {
+            return Err(FsError::NotDir);
+        }
+        if dir.unlinked {
+            return Err(FsError::NotFound);
+        }
+        if i.child(dir.id, name)?.is_some() {
+            return Err(FsError::Exists);
+        }
+        let mut node = Node {
+            ino: 0,
+            id: Id::random(),
+            parent: dir.id,
+            name: name.to_owned(),
+            kind,
+            mode: mode & 0o7777,
+            mtime_ns,
+            size: target.as_ref().map_or(0, |t| t.len() as u64),
+            content_rev: 0,
+            seq: 0,
+            target,
+            pin: false,
+            unlinked: false,
+            queued: false,
+        };
+        node.ino = i.insert_node(&node)?;
+        i.push_op(&QueuedOp {
+            parent: Some(parent),
+            name: Some(node.name.clone()),
+            mode: Some(node.mode),
+            mtime_ns: Some(node.mtime_ns),
+            target: node.target.clone(),
+            ..QueuedOp::new(node.ino, OpKind::Create)
+        })?;
         Ok(node)
     }
 
@@ -468,6 +494,75 @@ impl Engine {
         })?;
         self.push.notify_one();
         Ok(node)
+    }
+
+    // ----- whole files ------------------------------------------------------
+
+    /// Queues new content whose chunks the server already has. Everything changes at once,
+    /// so an interrupted upload never leaves a mix of two versions. `base_rev` is the
+    /// revision the change is based on; if the server has a newer one, it keeps both.
+    #[cfg(windows)]
+    pub fn commit(
+        &self,
+        ino: i64,
+        base_rev: u64,
+        size: u64,
+        mtime_ns: i64,
+        chunks: &dyskova_common::proto::ChunkList,
+    ) -> FsResult<()> {
+        self.store.lock().tx(|i| {
+            let mut node = i.node(ino)?;
+            if node.unlinked || node.kind != Kind::File {
+                return Err(FsError::NotFound);
+            }
+            let waiting = i.ops_of(ino)?.iter().any(|o| o.kind == OpKind::Content);
+            if node.size == size && i.manifest(ino, size)?.as_ref() == Some(chunks) {
+                return Ok(());
+            }
+            if !waiting {
+                node.content_rev = base_rev;
+            }
+            i.set_manifest(ino, chunks)?;
+            node.size = size;
+            node.mtime_ns = mtime_ns;
+            i.update_node(&node)?;
+            i.queue_content(ino)
+        })?;
+        self.push.notify_one();
+        Ok(())
+    }
+
+    /// Creates a file together with its content, see [`Engine::commit`].
+    #[cfg(windows)]
+    pub fn create_whole(
+        &self,
+        parent: i64,
+        name: &str,
+        size: u64,
+        mtime_ns: i64,
+        chunks: &dyskova_common::proto::ChunkList,
+    ) -> FsResult<i64> {
+        check_name(name)?;
+        let ino = self.store.lock().tx(|i| {
+            let mut node = Self::insert(i, parent, name, Kind::File, 0o644, None, mtime_ns)?;
+            if size > 0 {
+                i.set_manifest(node.ino, chunks)?;
+                node.size = size;
+                i.update_node(&node)?;
+                i.queue_content(node.ino)?;
+            }
+            Ok(node.ino)
+        })?;
+        self.push.notify_one();
+        Ok(ino)
+    }
+
+    /// Downloads a chunk without keeping a copy in the cache.
+    #[cfg(windows)]
+    pub async fn get(&self, hash: ChunkHash) -> FsResult<Bytes> {
+        let data = self.receive(hash).await?;
+        self.counters.downloaded.fetch_add(data.len() as u64, Relaxed);
+        Ok(data.into())
     }
 
     // ----- handles ---------------------------------------------------------
@@ -652,6 +747,15 @@ impl Engine {
         {
             return Ok(data.into());
         }
+        let data = self.receive(hash).await?;
+        self.counters.downloaded.fetch_add(data.len() as u64, Relaxed);
+        let data = Bytes::from(data);
+        heavy(|| self.keep(hash, &data))?;
+        Ok(data)
+    }
+
+    /// Downloads a chunk and checks it. Continues where an earlier attempt stopped.
+    async fn receive(&self, hash: ChunkHash) -> FsResult<Vec<u8>> {
         let partial = self.store.partial_path(hash);
         let mut data = std::fs::read(&partial).unwrap_or_default();
         let mut attempt = 0;
@@ -682,9 +786,6 @@ impl Engine {
             tokio::time::sleep(Duration::from_millis(300 * u64::from(attempt))).await;
         }
         let _ = std::fs::remove_file(&partial);
-        self.counters.downloaded.fetch_add(data.len() as u64, Relaxed);
-        let data = Bytes::from(data);
-        heavy(|| self.keep(hash, &data))?;
         Ok(data)
     }
 

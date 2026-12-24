@@ -4,21 +4,27 @@
   <Product Id="*" Name="Dyskova" Version="$(var.Version)" Language="1033"
            Manufacturer="Dyskova developers" UpgradeCode="6A0E3B1B-9E0C-4E55-8C3B-2C3E4C0C6F51">
     <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine"
-             Description="Virtual disks backed by encrypted cloud storage" />
+             Description="Folders backed by encrypted cloud storage" />
     <MajorUpgrade DowngradeErrorMessage="A newer version of Dyskova is already installed." />
     <MediaTemplate EmbedCab="yes" />
+    <!-- Set when a version with the taskbar program is installed; see package-msi.sh. -->
+    <Property Id="TRAYINSTALLED">
+      <RegistrySearch Id="TraySearch" Root="HKLM" Key="Software\Dyskova" Name="Shortcut"
+                      Type="raw" Win64="yes" />
+    </Property>
     <Directory Id="TARGETDIR" Name="SourceDir">
       <Directory Id="ProgramFiles64Folder">
         <Directory Id="INSTALLDIR" Name="Dyskova">
           <Component Id="Program" Guid="0B0C2A3C-5B0A-4C3F-93BE-0A1C7F0F5D11" Win64="yes">
             <File Id="Exe" Source="$(var.Exe)" Name="dyskova.exe" KeyPath="yes" />
-            <!-- Data stays in ProgramData\Dyskova; the installer never touches it. -->
-            <ServiceInstall Id="Service" Name="Dyskova" DisplayName="Dyskova"
-                            Description="Mounts virtual disks and uploads changes."
-                            Type="ownProcess" Start="auto" ErrorControl="normal"
-                            Account="LocalSystem" Arguments="service" />
-            <ServiceControl Id="ServiceControl" Name="Dyskova" Start="install" Stop="both"
-                            Remove="uninstall" Wait="yes" />
+          </Component>
+          <Component Id="Tray" Guid="C3A5D9E2-7F41-4B0E-9A36-52D1F0C8B7E4" Win64="yes">
+            <File Id="TrayExe" Source="$(var.Tray)" Name="dyskova-tray.exe" KeyPath="yes" />
+            <!-- Every account has its own folder and data, so it starts at sign-in, not as a
+                 service. Data stays in LocalAppData\Dyskova; the installer never touches it. -->
+            <RegistryValue Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\Run"
+                           Name="Dyskova" Type="string"
+                           Value="&quot;[INSTALLDIR]dyskova-tray.exe&quot; --background" />
           </Component>
           <Component Id="SearchPath" Guid="5E6D7C8B-20D1-4B67-8E2D-6E9B6D0B7A22" Win64="yes">
             <RegistryValue Root="HKLM" Key="Software\Dyskova" Name="InstallDir" Type="string"
@@ -28,9 +34,19 @@
           </Component>
         </Directory>
       </Directory>
+      <Directory Id="ProgramMenuFolder">
+        <Component Id="StartMenu" Guid="8D2E4F60-1B7A-4C95-8E03-6F9A2C5D7B18" Win64="yes">
+          <Shortcut Id="StartShortcut" Name="Dyskova" Target="[INSTALLDIR]dyskova-tray.exe"
+                    Description="Files of your Dyskova server" />
+          <RegistryValue Root="HKLM" Key="Software\Dyskova" Name="Shortcut" Type="string"
+                         Value="1" KeyPath="yes" />
+        </Component>
+      </Directory>
     </Directory>
     <Feature Id="Main" Title="Dyskova" Level="1">
       <ComponentRef Id="Program" />
+      <ComponentRef Id="Tray" />
+      <ComponentRef Id="StartMenu" />
       <ComponentRef Id="SearchPath" />
     </Feature>
   </Product>

@@ -35,7 +35,7 @@ pub enum Command {
 pub enum Answer {
     Done { message: String },
     Failed { message: String },
-    Status { disks: Vec<DiskStatus> },
+    Status { paired: bool, disks: Vec<DiskStatus> },
     Paths { paths: Vec<String> },
     Trash { entries: Vec<TrashEntry> },
 }
@@ -49,6 +49,8 @@ pub struct DiskStatus {
     pub problem: Option<String>,
     pub virtual_size: u64,
     pub used: u64,
+    /// Bytes of files that are being downloaded, as far as they are missing.
+    pub receiving: u64,
     pub stats: ClientStats,
     /// Time in seconds and text of past problems, oldest first.
     pub problems: Vec<(i64, String)>,

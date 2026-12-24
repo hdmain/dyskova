@@ -1,18 +1,8 @@
-//! Windows specifics: the service, and who may read the data folder.
+//! Windows specifics: accounts, and who may read the data folder.
 
-use crate::daemon;
-use anyhow::{Context, Result, bail};
-use std::ffi::OsString;
+use anyhow::{Context, Result};
 use std::os::windows::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
-use std::time::Duration;
-use tokio_util::sync::CancellationToken;
-use windows_service::service::{
-    ServiceControl, ServiceControlAccept, ServiceExitCode, ServiceState, ServiceStatus, ServiceType,
-};
-use windows_service::service_control_handler::{self, ServiceControlHandlerResult};
-use windows_service::{define_windows_service, service_dispatcher};
+use std::path::Path;
 use windows_sys::Win32::Foundation::{CloseHandle, LocalFree};
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -23,12 +13,8 @@ use windows_sys::Win32::Security::{
 use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
-/// Name of the service, also used by the installer.
-const SERVICE: &str = "Dyskova";
 /// The system, administrators and the account that creates the folder.
 const PRIVATE: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;";
-
-static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
 
 fn wide(text: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
     text.as_ref().encode_wide().chain([0]).collect()
@@ -71,7 +57,7 @@ pub fn current_user() -> Result<String> {
 }
 
 /// Creates the data folder. It holds the access token of this device and files
-/// from the disk, and folders in ProgramData are readable for everybody.
+/// from the disk, and it may be anywhere, also where everybody can read.
 pub fn create_private_dir(dir: &Path) -> Result<()> {
     if dir.is_dir() {
         return Ok(());
@@ -106,65 +92,6 @@ pub fn create_private_dir(dir: &Path) -> Result<()> {
         }
     }
     Ok(())
-}
-
-/// Starts the service. Only the service manager of Windows can call this.
-pub fn run_service(dir: PathBuf) -> Result<()> {
-    let _ = DATA_DIR.set(dir);
-    service_dispatcher::start(SERVICE, service_entry)
-        .context("this command is only for the Windows service; use `dyskova run` instead")
-}
-
-define_windows_service!(service_entry, service_main);
-
-fn service_main(_arguments: Vec<OsString>) {
-    if let Err(e) = serve() {
-        tracing::error!("the service failed: {e:#}");
-    }
-}
-
-fn serve() -> Result<()> {
-    let Some(dir) = DATA_DIR.get().cloned() else { bail!("no data folder") };
-    let stop = CancellationToken::new();
-    let trigger = stop.clone();
-    let handle = service_control_handler::register(SERVICE, move |event| match event {
-        ServiceControl::Stop | ServiceControl::Shutdown => {
-            trigger.cancel();
-            ServiceControlHandlerResult::NoError
-        }
-        ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,
-        _ => ServiceControlHandlerResult::NotImplemented,
-    })?;
-    let report = |state, exit: u32| {
-        let running = state == ServiceState::Running;
-        handle.set_service_status(ServiceStatus {
-            service_type: ServiceType::OWN_PROCESS,
-            current_state: state,
-            controls_accepted: if running {
-                ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN
-            } else {
-                ServiceControlAccept::empty()
-            },
-            exit_code: ServiceExitCode::Win32(exit),
-            checkpoint: 0,
-            wait_hint: Duration::from_secs(if state == ServiceState::StopPending { 30 } else { 0 }),
-            process_id: None,
-        })
-    };
-    report(ServiceState::Running, 0)?;
-    let result = crate::runtime()?.block_on(async {
-        let waiting = stop.clone();
-        tokio::select! {
-            result = daemon::run(dir, stop) => result,
-            () = async {
-                waiting.cancelled().await;
-                let _ = report(ServiceState::StopPending, 0);
-                std::future::pending::<()>().await;
-            } => unreachable!("this branch never ends"),
-        }
-    });
-    report(ServiceState::Stopped, u32::from(result.is_err()))?;
-    result
 }
 
 #[cfg(test)]

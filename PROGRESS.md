@@ -9,7 +9,7 @@ Work happens in five stages, one commit each. To resume, read this file, then
 | 2 | crypt, S3, metadata backup and restore | done, tested |
 | 3 | Web panel | done, tested |
 | 4 | union, chunker, compress, combine, alias, WebDAV, Google Drive | done, tested; Google Drive untested |
-| 5 | Windows client, installers | done; tested except mounting on Windows, see below |
+| 5 | Windows client, installers | done; the Windows drive was replaced by a folder in 0.3.0 |
 
 ## Where tests ran
 
@@ -22,6 +22,48 @@ Work happens in five stages, one commit each. To resume, read this file, then
   `scripts/test-windows.ps1` passes over QUIC and over TCP.
 - During development: a separate WSL distro named `dyskova-test` (Debian 13, systemd,
   FUSE) on the development PC. The results of the stages below come from there.
+
+## Version 0.3.0: a folder in Explorer on Windows
+
+Dyskova is now a normal folder on Windows, made with the Cloud Files API of Windows, and has
+an icon in the taskbar. The WinFsp drive and the Windows service are gone. Server, protocol,
+encryption and storage did not change.
+
+| Command | Result |
+| --- | --- |
+| `scripts/check.sh` | fmt and clippy clean, 68 tests pass on Linux, 32 on Windows |
+| `scripts/test-windows.ps1` on Windows 11 | 68 checks pass |
+| The same with `-RandomOnly`, seeds 7, 8, 9 | 2348 random changes on two devices, 39 restarts of the client: both agree, no content lost |
+| `tests/packages/msi.sh` in Wine, upgrade from the released 0.2.2 | 27 checks pass; the old service is removed |
+| `scripts/e2e.sh` and package tests on Linux | all seven suites pass, 203 checks; packages on Debian 13, Ubuntu 22.04 and Docker pass |
+
+`test-windows.ps1` runs two clients on one computer against a real server and compares
+checksums: listing, download on open, upload, edits, renames, deletions, changes while the
+client does not run, killing the client during an upload, conflicts, the space limit,
+*Always keep on this device*, *Free up space*, a server that cannot be reached, 1500 small
+files (17 to 38 s), long paths, removing and adding the folder, and `dyskova forget`, which the
+installer runs on removal. The server was still 0.2.2 in these runs, so both versions work
+together.
+
+Looked at by hand or with small scripts, not in the test suite: the states, menu entries and
+the sidebar entry in Explorer, and the windows of the taskbar program (pairing, a wrong code,
+adding a disk, progress, restart after a crash, quitting, and the icon after a restart of
+Explorer).
+
+Not tested:
+
+- **Installing the MSI on Windows itself.** It needs an administrator. In Wine, installation,
+  upgrade and removal work, but Wine has no Cloud Files.
+- **Windows 10**, Windows on ARM, and several accounts on one computer.
+- Folders on another drive than `C:`, and folders inside OneDrive.
+- Signing out or turning the computer off during an upload (killing the client is tested).
+
+Known limits:
+
+- Windows downloads the whole file before a program can read it. A large video does not
+  start at once.
+- When the program is removed, only the folder of the account that removes it leaves Explorer.
+- After an update from 0.2, the computer has to be paired again.
 
 ## Version 0.2.2: listeners after a change of settings
 

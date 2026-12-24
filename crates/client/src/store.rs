@@ -268,6 +268,11 @@ impl Store {
         self.inner.lock()
     }
 
+    #[cfg(windows)]
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     pub fn slot_path(&self, slot: i64) -> PathBuf {
         slot_path(&self.dir, slot)
     }
@@ -434,14 +439,6 @@ impl Inner {
             "parent = ?1 AND name = ?2 AND unlinked = 0 AND ino != 1 ORDER BY seq DESC LIMIT 1",
             params![parent.0, name],
         )
-    }
-
-    pub fn child_ignore_case(&self, parent: Id, name: &str) -> rusqlite::Result<Option<Node>> {
-        if let Some(exact) = self.child(parent, name)? {
-            return Ok(Some(exact));
-        }
-        let wanted = name.to_lowercase();
-        Ok(self.children(parent)?.into_iter().find(|n| n.name.to_lowercase() == wanted))
     }
 
     pub fn children(&self, parent: Id) -> rusqlite::Result<Vec<Node>> {

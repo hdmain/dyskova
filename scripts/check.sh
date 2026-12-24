@@ -9,7 +9,7 @@ trap 'rm -rf "$LOGS"' EXIT
 
 # The server supports Linux only.
 SCOPE=(--workspace)
-[ "$(uname -s)" = Linux ] || SCOPE=(-p dyskova-common -p dyskova-client)
+[ "$(uname -s)" = Linux ] || SCOPE=(-p dyskova-common -p dyskova-client -p dyskova-tray)
 
 declare -A JOBS
 cargo fmt --all --check >"$LOGS/fmt" 2>&1 & JOBS[fmt]=$!

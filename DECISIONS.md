@@ -125,19 +125,46 @@
 
 ## Windows client
 
-- **Binding `winfsp_wrs` (MIT)** instead of `winfsp` (LGPL), so the client can keep its
-  license. `vendor/winfsp_wrs_sys` is a changed copy that links WinFsp by the name of its
-  DLL. The client builds without WinFsp and starts without it; only mounting needs it.
-- **The service runs as LocalSystem**, so drives are visible in every session. Its data
-  folder is readable only for the system and administrators, because it holds the access
-  token. That is why commands need a terminal opened as administrator.
-- **The person who adds a disk owns it.** Others get access with `--allow-other`.
-- **Upper and lower case do not matter**, but are kept. If a folder made on Linux holds two
-  names that differ only in case, the exact spelling wins.
+- **A folder with the Cloud Files API of Windows instead of a drive.** It needs no driver, and
+  Explorer shows the state of every file. The WinFsp drive was removed: two ways to do the
+  same would both need tests, and the drive was never tested with its driver.
+- **The content is only in the files of the folder**, not also in the chunk cache. Uploads
+  read the file, and downloads write into it. The engine keeps the file tree, the queue of
+  changes and the conflict rules, as on Linux.
+- **Three states are compared:** the folder, the file tree, and `folder.db`, the state in which
+  both agreed last. A difference to the folder came from the user, a difference to the tree
+  from another device. This also finds what changed while Dyskova did not run. Events only
+  say where to look first.
+- **Before a file is replaced, removed or freed, it is opened in a way that keeps writers out**
+  and compared with the last state. A change always wins over a deletion.
+- **Windows' own mark "in sync" is not trusted alone.** It stays set after some changes, and
+  Windows refuses to check its change number (USN) while setting it. The client compares the
+  number itself while it holds the file open.
+- **Confirming an upload also sets the new size.** Windows keeps the size on the server apart
+  from the size of the file. Without this, a file that had grown came back with zeros at its
+  end after it was freed. Downloads are refused if size and version do not match.
+- **New content appears for others only when all of it is on the server.** A file is created
+  together with its content, and a killed upload leaves the old version.
+- **Whole files are downloaded.** Windows documents partial downloads
+  (`CF_HYDRATION_POLICY_PARTIAL`) as not supported, and tests confirmed it: with every
+  setting it asked for the whole file before the first read returned.
+- **Windows must not free space on its own** (no "auto dehydration"). The client keeps the
+  limit itself and frees the longest unused files, but never one that is pinned, open or not
+  uploaded.
+- **The client runs as a normal program of the signed-in user**, not as a service, because
+  cloud folders belong to an account. Nothing needs an administrator after the installation.
+- **The taskbar program is separate and small.** It starts the client, starts it again after a
+  crash, and uses the same commands as a terminal. The client stops when it ends.
+- **`native-windows-gui` (MIT)** draws the icon and the windows with the controls of Windows.
+- **A folder that disappears is not a deletion of its files.** It is created again. Neither is
+  a folder that was removed from Dyskova: what was known about it is forgotten first.
+- **Files of programs are not synced:** `desktop.ini`, `Thumbs.db`, and names that begin with
+  `~$` or `.~lock.`.
 - **Characters Windows forbids** (`:`, `?`, a dot at the end and others) are shown as
-  characters of a private Unicode range, the same way WSL does it.
-- **Symbolic links** appear as small read-only files with the target as their content.
-- **Read-only** on Windows means that the owner has no write permission on Linux.
+  characters of a private Unicode range, the same way WSL does it. Device names like `CON` get
+  a `_` in front. Names that differ only in upper and lower case get a number.
+- **Symbolic links** made on Linux are not shown, because Windows allows creating links only
+  to administrators.
 
 ## Packages
 
@@ -151,7 +178,8 @@
 - **The client package brings a service per user** (`dyskova-client@USER`), because FUSE
   mounts belong to a user. The service starts the program as that user, not as root.
 - **The MSI is built with wixl**, which runs on Linux and in CI. The `.wxs` file is in the
-  format of WiX 3.
+  format of WiX 3. `scripts/package-msi.sh` adds the steps that wixl does not support: end the
+  client before an update, take the folder out of Explorer on removal, start it at the end.
 - **A disk that cannot be mounted is shown in `dyskova status`** with the reason and tried
   again every 30 seconds.
 

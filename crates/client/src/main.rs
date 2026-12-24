@@ -1,21 +1,29 @@
 //! Dyskova client: background service and command line tool.
 
+#[cfg(windows)]
+mod cfapi;
 mod config;
 mod daemon;
+#[cfg_attr(windows, allow(dead_code, reason = "files of the folder keep their content themselves"))]
 mod engine;
 mod error;
+#[cfg(windows)]
+mod explorer;
+#[cfg(windows)]
+mod folder;
 #[cfg(target_os = "linux")]
 mod fuse;
 mod ipc;
+#[cfg(windows)]
+mod placed;
 mod remote;
+#[cfg_attr(windows, allow(dead_code, reason = "files of the folder keep their content themselves"))]
 mod store;
 mod sync;
 #[cfg(test)]
 mod tests;
 #[cfg(windows)]
 mod windows;
-#[cfg(windows)]
-mod winfs;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
@@ -40,11 +48,12 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Run the background service in the foreground
-    Run,
-    /// Run as a Windows service; started by Windows itself
-    #[cfg(windows)]
-    #[command(hide = true)]
-    Service,
+    Run {
+        /// Write messages to a file in the data folder and stop when standard input ends
+        #[cfg(windows)]
+        #[arg(long, hide = true)]
+        background: bool,
+    },
     /// Connect this device to a server with a one-time code
     Pair {
         /// Server address, HOST or HOST:PORT
@@ -85,6 +94,10 @@ enum Command {
     },
     /// Remove everything from the cache that is stored on the server
     DropCache,
+    /// Take all folders out of Explorer; the installer runs this when Dyskova is removed
+    #[cfg(windows)]
+    #[command(hide = true)]
+    Forget,
     /// Change a setting: upload-limit, download-limit (bytes per second, for
     /// example 5M, 0 is unlimited), write-stall (seconds), transport (quic or
     /// tcp) or cipher-suites (comma separated)
@@ -96,7 +109,12 @@ enum MountCommand {
     /// Mount a disk now and at every start
     Add {
         disk: String,
+        /// Empty or new folder for the files
+        #[cfg(not(windows))]
         mountpoint: PathBuf,
+        /// Folder for the files; Dyskova\DISK in the folder of the account by default
+        #[cfg(windows)]
+        mountpoint: Option<PathBuf>,
         /// Maximum size of the local cache, for example 15G
         #[arg(long, value_parser = parse_size, default_value = "15G")]
         cache: u64,
@@ -196,15 +214,17 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     let dir = cli.data_dir.unwrap_or_else(config::default_data_dir);
     #[cfg(windows)]
-    if matches!(cli.command, Command::Service) {
-        // A service has no console, so its messages go to a file.
+    if matches!(cli.command, Command::Run { background: true }) {
+        // Started without a console, so the messages go to a file.
         let log = open_log(&dir)?;
         tracing_subscriber::fmt()
             .with_env_filter(log_filter())
             .with_writer(std::sync::Mutex::new(log))
             .with_ansi(false)
             .init();
-        return windows::run_service(dir);
+        return runtime()?.block_on(execute(cli.command, dir)).inspect_err(|e| {
+            tracing::error!("stopped: {e:#}");
+        });
     }
     tracing_subscriber::fmt()
         .with_env_filter(log_filter())
@@ -214,13 +234,13 @@ fn main() -> Result<()> {
     runtime()?.block_on(execute(cli.command, dir))
 }
 
-/// Opens `service.log`. A large file from earlier runs is kept as `service.old.log`.
+/// Opens `client.log`. A large file from earlier runs is kept as `client.old.log`.
 #[cfg(windows)]
 fn open_log(dir: &Path) -> Result<std::fs::File> {
     config::create_data_dir(dir)?;
-    let path = dir.join("service.log");
+    let path = dir.join("client.log");
     if std::fs::metadata(&path).is_ok_and(|m| m.len() > 5 << 20) {
-        std::fs::rename(&path, dir.join("service.old.log"))?;
+        std::fs::rename(&path, dir.join("client.old.log"))?;
     }
     Ok(std::fs::OpenOptions::new().create(true).append(true).open(path)?)
 }
@@ -267,8 +287,17 @@ async fn apply(dir: &Path, config: &Config) -> Result<()> {
 
 async fn execute(command: Command, dir: PathBuf) -> Result<()> {
     match command {
-        Command::Run => {
+        Command::Run { .. } => {
             let stop = CancellationToken::new();
+            #[cfg(windows)]
+            if matches!(command, Command::Run { background: true }) {
+                // The program that started this one holds the other end.
+                let trigger = stop.clone();
+                std::thread::spawn(move || {
+                    let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+                    trigger.cancel();
+                });
+            }
             let trigger = stop.clone();
             tokio::spawn(async move {
                 wait_for_signal().await;
@@ -276,8 +305,6 @@ async fn execute(command: Command, dir: PathBuf) -> Result<()> {
             });
             daemon::run(dir, stop).await
         }
-        #[cfg(windows)]
-        Command::Service => unreachable!("handled before the runtime starts"),
         Command::Pair { server, code, name, transport } => {
             let mut config = Config::load(&dir)?;
             if config.server.is_some() && !config.mounts.is_empty() {
@@ -316,7 +343,7 @@ async fn execute(command: Command, dir: PathBuf) -> Result<()> {
         }
         Command::Mount(command) => mount(command, &dir).await,
         Command::Status { json } => {
-            let Answer::Status { disks } = control(&dir, Control::Status).await? else {
+            let Answer::Status { disks, .. } = control(&dir, Control::Status).await? else {
                 bail!("unexpected answer")
             };
             if json {
@@ -352,6 +379,15 @@ async fn execute(command: Command, dir: PathBuf) -> Result<()> {
             done(&dir, Control::Restore { disk, id }).await
         }
         Command::Flush { timeout } => done(&dir, Control::Flush { timeout_secs: timeout }).await,
+        #[cfg(windows)]
+        Command::Forget => {
+            for mount in Config::load(&dir)?.mounts {
+                if cfapi::sync_root(&mount.mountpoint).is_some() {
+                    folder::Mounted::forget(&mount.mountpoint)?;
+                }
+            }
+            Ok(())
+        }
         Command::DropCache => done(&dir, Control::DropCache).await,
         Command::Set { key, value } => {
             let mut config = Config::load(&dir)?;
@@ -398,17 +434,19 @@ async fn mount(command: MountCommand, dir: &Path) -> Result<()> {
                 .find(|d| d.name.eq_ignore_ascii_case(&disk))
                 .with_context(|| format!("the server has no disk {disk:?} for this device"))?;
             #[cfg(windows)]
-            let (mountpoint, owner) =
-                (winfs::parse_mountpoint(&mountpoint)?, Some(windows::current_user()?));
-            #[cfg(not(windows))]
-            let (mountpoint, owner) = (absolute(&mountpoint)?, None);
+            let mountpoint = match mountpoint {
+                Some(path) => path,
+                None => folder::default_place(&found.name)?,
+            };
+            let mountpoint = absolute(&mountpoint)?;
+            #[cfg(windows)]
+            folder::check_place(&mountpoint, dir)?;
             config.add_mount(MountConfig {
                 disk: found.id,
                 name: found.name,
                 mountpoint,
                 cache_limit: cache,
                 allow_other,
-                owner,
             })?;
             apply(dir, &config).await
         }
@@ -424,6 +462,10 @@ async fn mount(command: MountCommand, dir: &Path) -> Result<()> {
             let at = find(&config, &disk)?;
             let removed = config.mounts.remove(at);
             apply(dir, &config).await?;
+            #[cfg(windows)]
+            if cfapi::sync_root(&removed.mountpoint).is_some() {
+                folder::Mounted::forget(&removed.mountpoint)?;
+            }
             let cache = dir.join("disks").join(removed.disk.to_string());
             if delete_cache && cache.exists() {
                 let store = store::Store::open(&cache, removed.cache_limit)?;

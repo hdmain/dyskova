@@ -291,7 +291,7 @@ async fn push_batch(engine: &Arc<Engine>, captured: &mut Option<Captured>) -> Re
         match result {
             OpResult::Retry(reason) => bail!("{reason}"),
             OpResult::MissingChunks(missing) => {
-                resend_missing(engine, op, &missing)?;
+                resend_missing(engine, op, &missing).await?;
                 *captured = None;
                 return Ok(true);
             }
@@ -353,7 +353,16 @@ fn to_wire(i: &Inner, op: &QueuedOp) -> FsResult<Op> {
 }
 
 /// The server lost chunks it had confirmed. Upload them again if possible.
-fn resend_missing(engine: &Engine, op: &QueuedOp, missing: &[ChunkHash]) -> Result<()> {
+async fn resend_missing(engine: &Engine, op: &QueuedOp, missing: &[ChunkHash]) -> Result<()> {
+    #[cfg(windows)]
+    if engine.outside.lock().is_some() {
+        engine.store.lock().tx(|i| {
+            i.remove_op(op.op_id)?;
+            Ok(())
+        })?;
+        engine.invalidate(vec![Invalidate::Lost(op.ino)]).await;
+        return Ok(());
+    }
     let mut i = engine.store.lock();
     let lost = missing.iter().filter(|h| !i.is_cached(**h)).count();
     if lost > 0 {
@@ -395,6 +404,9 @@ fn finish_op(
             if op.kind == OpKind::Content {
                 node.content_rev = info.content_rev;
             }
+            // The folder shows which files the server has.
+            #[cfg(windows)]
+            changed.push(Invalidate::Data(node.ino));
             node.seq = node.seq.max(info.seq);
             let renamed_again =
                 i.ops_of(op.ino)?.iter().any(|o| matches!(o.kind, OpKind::Rename | OpKind::Delete));
@@ -854,13 +866,15 @@ fn resolve_collision(
 
 pub fn stats(engine: &Engine) -> FsResult<ClientStats> {
     let c = &engine.counters;
+    let outside = *engine.outside.lock();
     let i = engine.store.lock();
+    let o = outside.unwrap_or_default();
     Ok(ClientStats {
-        cache_limit: i.limit,
-        cache_used: i.used,
-        pinned_bytes: i.pinned_bytes(),
-        pending_bytes: i.pending_bytes(),
-        pending_ops: i.op_count()?,
+        cache_limit: outside.map_or(i.limit, |o| o.limit),
+        cache_used: i.used + o.used,
+        pinned_bytes: i.pinned_bytes() + o.pinned,
+        pending_bytes: i.pending_bytes() + o.pending_bytes,
+        pending_ops: i.op_count()? + o.pending_files,
         hits: c.hits.load(Relaxed),
         misses: c.misses.load(Relaxed),
         evictions: i.evictions,

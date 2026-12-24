@@ -2,17 +2,19 @@
 
 A virtual disk with a small local cache, backed by encrypted cloud storage.
 
-A disk of, say, 500 GB appears in `/mnt/dyskova` or as drive `X:`, but takes only as much
+A disk of, say, 500 GB appears in `/mnt/dyskova` on Linux, or as a folder in Explorer on
+Windows, but takes only as much
 local space as you allow, for example 15 GB. Every file is visible. Missing parts are
 downloaded when a program reads them, changes are uploaded in the background, and files in
 the cache work without a connection.
 
 ```
-programs ─ FUSE / WinFsp ─ client with cache ══ QUIC or TCP, TLS 1.3 ══ server ─ chunker ─ compress ─ crypt ─ storage
+programs ─ FUSE / Explorer folder ─ client ══ QUIC or TCP, TLS 1.3 ══ server ─ chunker ─ compress ─ crypt ─ storage
 ```
 
 - **Server** (Linux, x86_64 and ARM64): metadata, encryption, storage providers, web panel.
-- **Client** (Linux and Windows): background service and the command `dyskova`.
+- **Client** (Linux and Windows): background program and the command `dyskova`; on Windows
+  also an icon in the taskbar.
 - **Storage:** local folders, S3, WebDAV, FTP with TLS, Google Drive.
 
 [PROGRESS.md](PROGRESS.md) lists what was tested and what was not.
@@ -24,14 +26,14 @@ Debian 12 or newer, or Ubuntu 22.04 or newer. Build the packages first
 ([below](#build)), then:
 
 ```sh
-sudo apt install ./dyskova-server_0.2.2_amd64.deb     # or _arm64.deb
+sudo apt install ./dyskova-server_0.3.0_amd64.deb     # or _arm64.deb
 sudo -u dyskova dyskova-server setup-code
 ```
 
 Or with Docker:
 
 ```sh
-docker load -i dyskova-server_0.2.2_amd64.docker.tar
+docker load -i dyskova-server_0.3.0_amd64.docker.tar
 docker compose -f packaging/compose.yaml up -d
 docker exec dyskova-server dyskova-server setup-code
 ```
@@ -87,22 +89,45 @@ app in the console. Google Drive was not tested with a real account.
 ### Linux
 
 ```sh
-sudo apt install ./dyskova-client_0.2.2_amd64.deb
+sudo apt install ./dyskova-client_0.3.0_amd64.deb
 sudo install -d -o "$USER" /mnt/dyskova
 sudo systemctl enable --now "dyskova-client@$USER"
 ```
 
 ### Windows
 
-1. Install [WinFsp](https://winfsp.dev). Dyskova uses its driver to show the drive.
-2. Install `dyskova-client_0.2.2_x64.msi`. It adds the service *Dyskova*. The installer is
-   not signed, so Windows shows a warning.
-3. Use the commands below in a terminal opened **as administrator**.
+Windows 10 (version 1809 or newer) or 11, with the folder on an NTFS drive. Nothing else is
+needed.
 
-Mounting a drive on Windows was not tested, because it needs the driver; see
-[PROGRESS.md](PROGRESS.md).
+1. Install `dyskova-client_0.3.0_x64.msi`. The installer is not signed, so Windows shows a
+   warning, and it asks for an administrator. Using Dyskova later does not.
+2. Dyskova asks for the address of your server and a pairing code; see below for the code.
+3. Choose a disk and how much space it may use on this computer.
 
-### Connect and mount
+The disk is now the folder `Dyskova\DISK` in the folder of your account, with an entry at the
+side of Explorer. All files are visible. Opening one downloads it, and what you change is
+uploaded in the background. The column *Status* in Explorer shows the state of each file:
+
+| Symbol | Meaning |
+| --- | --- |
+| Cloud | Only on the server; opening it needs a connection |
+| Arrows | Is being uploaded, or waits for it |
+| Check mark | Also on this computer; may be removed when space is needed |
+| Filled check mark | Always kept on this computer |
+
+Right-click a file or folder for *Always keep on this device* and *Free up space*. The icon in
+the taskbar shows the progress and problems. Closing it with *Quit* stops the sync until the
+next sign-in; files that are only on the server cannot be opened then.
+
+Windows opens a file only after all of it was downloaded, so a large video does not start at
+once. Each account of the computer has its own connection and folder.
+
+**Coming from version 0.2 or older:** the drive letter and WinFsp are gone. Upload everything
+with `dyskova flush` first. After the update, connect to the server again and add the disk.
+Old settings stay in `C:\ProgramData\Dyskova` and can be deleted, as can the old device in the
+panel.
+
+### Connect and mount with commands
 
 Create a pairing code in the panel under *Devices*, or with
 `sudo -u dyskova dyskova-server pair USER`. A code works once, for 15 minutes.
@@ -110,7 +135,7 @@ Create a pairing code in the panel under *Devices*, or with
 ```sh
 dyskova pair SERVER                                  # asks for the code
 dyskova disks
-dyskova mount add Main /mnt/dyskova --cache 15G      # Windows: dyskova mount add Main X: --cache 15G
+dyskova mount add Main /mnt/dyskova --cache 15G      # Windows: dyskova mount add Main --cache 15G
 dyskova status
 ```
 
@@ -151,7 +176,7 @@ storages or mirrors them, *combine* arranges storages as folders, and *alias* po
 folder of another storage.
 
 The client keeps its settings and cache in `/var/lib/dyskova-client/USER` on Linux and in
-`C:\ProgramData\Dyskova` on Windows.
+`%LOCALAPPDATA%\Dyskova` on Windows, where the log `client.log` is as well.
 
 ## Backup and recovery
 
@@ -226,8 +251,11 @@ Install the newer package over the old one. Data, settings and caches are kept, 
 services are restarted. The server package goes first.
 
 Removing a package, even with `apt purge`, never deletes `/var/lib/dyskova`,
-`/var/lib/dyskova-client` or `C:\ProgramData\Dyskova`. Run `dyskova flush` before you delete
+`/var/lib/dyskova-client` or `%LOCALAPPDATA%\Dyskova`. Run `dyskova flush` before you delete
 a client folder yourself, because it can hold changes that are not uploaded yet.
+
+When the Windows client or a disk is removed, files with content stay in the folder as normal
+files. Files that are only on the server disappear from the folder, but not from the server.
 
 ## Build
 
@@ -235,7 +263,7 @@ Rust 1.95 or newer. The server builds only on Linux.
 
 ```sh
 scripts/package.sh                                   # .deb files and Docker images into dist/
-cargo build --release --locked -p dyskova-client     # on Windows; WinFsp is not needed for this
+cargo build --release --locked -p dyskova-client -p dyskova-tray     # on Windows
 scripts/package-msi.sh target/release/dyskova.exe    # on Linux or WSL
 ```
 
@@ -251,7 +279,8 @@ scripts/e2e-web-container.sh                         # browser suite in a contai
 tests/packages/deb.sh debian:13                      # install, upgrade, remove, purge in a container
 tests/packages/docker.sh                             # server image
 scripts/test-ftp.sh                                  # FTP storage against three real servers in containers
-scripts/test-windows.ps1 -Server HOST:PORT -Code CODE
+scripts/test-windows.ps1 -Server HOST:PORT -Codes CODE1,CODE2        # on Windows
+tests/packages/msi.sh dyskova.exe OLD.msi            # Windows installer, in Wine
 ```
 
 `DYSKOVA_SSH=root@host` selects the test server (it can stand in `.dyskova-test.env`), and `DYSKOVA_TARGET=local` tests the
@@ -260,5 +289,4 @@ repeatedly and do not touch existing data.
 
 ## License
 
-MIT or Apache-2.0, at your choice. `vendor/winfsp_wrs_sys` is a changed copy of an MIT
-licensed crate. WinFsp itself is a separate program with its own license.
+MIT or Apache-2.0, at your choice.
