@@ -1,0 +1,13 @@
+#!/bin/sh
+set -e
+if [ "$1" = purge ]; then
+    rm -f /etc/systemd/system/multi-user.target.wants/dyskova-client@*.service
+fi
+if [ -d /run/systemd/system ]; then
+    systemctl --system daemon-reload >/dev/null || true
+fi
+# The cache may hold changes that were not uploaded yet.
+if [ "$1" = purge ] && [ -d /var/lib/dyskova-client ]; then
+    echo "Settings and caches in /var/lib/dyskova-client were kept."
+fi
+exit 0

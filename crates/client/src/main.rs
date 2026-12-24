@@ -12,6 +12,10 @@ mod store;
 mod sync;
 #[cfg(test)]
 mod tests;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+mod winfs;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
@@ -37,6 +41,10 @@ struct Cli {
 enum Command {
     /// Run the background service in the foreground
     Run,
+    /// Run as a Windows service; started by Windows itself
+    #[cfg(windows)]
+    #[command(hide = true)]
+    Service,
     /// Connect this device to a server with a one-time code
     Pair {
         /// Server address, HOST or HOST:PORT
@@ -92,8 +100,8 @@ enum MountCommand {
         /// Maximum size of the local cache, for example 15G
         #[arg(long, value_parser = parse_size, default_value = "15G")]
         cache: u64,
-        /// Let other users of this computer access the files (Linux; needs
-        /// user_allow_other in /etc/fuse.conf)
+        /// Let other users of this computer access the files (Linux needs
+        /// user_allow_other in /etc/fuse.conf for this)
         #[arg(long)]
         allow_other: bool,
     },
@@ -171,23 +179,50 @@ fn absolute(path: &Path) -> Result<PathBuf> {
     Ok(std::path::absolute(path)?)
 }
 
-fn main() -> Result<()> {
-    let cli = Cli::parse();
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_env("DYSKOVA_LOG")
-                .unwrap_or_else(|_| "info,quinn=warn,fuser=error".into()),
-        )
-        .with_writer(std::io::stderr)
-        .with_ansi(false)
-        .init();
-    let dir = cli.data_dir.unwrap_or_else(config::default_data_dir);
+fn log_filter() -> tracing_subscriber::EnvFilter {
+    tracing_subscriber::EnvFilter::try_from_env("DYSKOVA_LOG")
+        .unwrap_or_else(|_| "info,quinn=warn,fuser=error".into())
+}
+
+fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
     tokio::runtime::Builder::new_multi_thread()
         // Blocking file access must not starve network tasks on small machines.
         .worker_threads(std::thread::available_parallelism().map_or(4, |n| n.get().max(4)))
         .enable_all()
-        .build()?
-        .block_on(execute(cli.command, dir))
+        .build()
+}
+
+fn main() -> Result<()> {
+    let cli = Cli::parse();
+    let dir = cli.data_dir.unwrap_or_else(config::default_data_dir);
+    #[cfg(windows)]
+    if matches!(cli.command, Command::Service) {
+        // A service has no console, so its messages go to a file.
+        let log = open_log(&dir)?;
+        tracing_subscriber::fmt()
+            .with_env_filter(log_filter())
+            .with_writer(std::sync::Mutex::new(log))
+            .with_ansi(false)
+            .init();
+        return windows::run_service(dir);
+    }
+    tracing_subscriber::fmt()
+        .with_env_filter(log_filter())
+        .with_writer(std::io::stderr)
+        .with_ansi(false)
+        .init();
+    runtime()?.block_on(execute(cli.command, dir))
+}
+
+/// Opens `service.log`. A large file from earlier runs is kept as `service.old.log`.
+#[cfg(windows)]
+fn open_log(dir: &Path) -> Result<std::fs::File> {
+    config::create_data_dir(dir)?;
+    let path = dir.join("service.log");
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() > 5 << 20) {
+        std::fs::rename(&path, dir.join("service.old.log"))?;
+    }
+    Ok(std::fs::OpenOptions::new().create(true).append(true).open(path)?)
 }
 
 async fn wait_for_signal() {
@@ -241,6 +276,8 @@ async fn execute(command: Command, dir: PathBuf) -> Result<()> {
             });
             daemon::run(dir, stop).await
         }
+        #[cfg(windows)]
+        Command::Service => unreachable!("handled before the runtime starts"),
         Command::Pair { server, code, name, transport } => {
             let mut config = Config::load(&dir)?;
             if config.server.is_some() && !config.mounts.is_empty() {
@@ -358,13 +395,18 @@ async fn mount(command: MountCommand, dir: &Path) -> Result<()> {
                 .into_iter()
                 .find(|d| d.name.eq_ignore_ascii_case(&disk))
                 .with_context(|| format!("the server has no disk {disk:?} for this device"))?;
-            let mountpoint = if cfg!(windows) { mountpoint } else { absolute(&mountpoint)? };
+            #[cfg(windows)]
+            let (mountpoint, owner) =
+                (winfs::parse_mountpoint(&mountpoint)?, Some(windows::current_user()?));
+            #[cfg(not(windows))]
+            let (mountpoint, owner) = (absolute(&mountpoint)?, None);
             config.add_mount(MountConfig {
                 disk: found.id,
                 name: found.name,
                 mountpoint,
                 cache_limit: cache,
                 allow_other,
+                owner,
             })?;
             apply(dir, &config).await
         }
@@ -417,6 +459,10 @@ fn print_status(d: &ipc::DiskStatus) {
         (true, false) => "offline",
     };
     println!("{} at {} ({state})", d.name, d.mountpoint.display());
+    if !d.mounted {
+        println!("  problem  {}", d.problem.as_deref().unwrap_or("the mount was removed"));
+        return;
+    }
     println!("  disk     {} of {}", human(d.used), human(d.virtual_size));
     println!(
         "  cache    {} of {}, {} pinned",

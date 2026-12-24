@@ -8,6 +8,7 @@ use crate::remote::Remote;
 use crate::{ipc, sync};
 use anyhow::{Context, Result, bail};
 use dyskova_common::ids::Id;
+use dyskova_common::proto::ClientStats;
 use parking_lot::Mutex;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -17,6 +18,8 @@ use tokio_util::sync::CancellationToken;
 
 #[cfg(target_os = "linux")]
 use crate::fuse as frontend;
+#[cfg(windows)]
+use crate::winfs as frontend;
 
 struct Disk {
     config: MountConfig,
@@ -42,6 +45,8 @@ pub struct Daemon {
     stop: CancellationToken,
     remote: Mutex<Option<Arc<Remote>>>,
     disks: Mutex<BTreeMap<Id, Disk>>,
+    /// Disks that could not be mounted, with the reason.
+    failed: Mutex<BTreeMap<Id, (MountConfig, String)>>,
     loaded: Mutex<Config>,
     reloading: tokio::sync::Mutex<()>,
 }
@@ -53,6 +58,7 @@ impl Daemon {
             stop,
             remote: Mutex::default(),
             disks: Mutex::default(),
+            failed: Mutex::default(),
             loaded: Mutex::default(),
             reloading: tokio::sync::Mutex::new(()),
         })
@@ -83,6 +89,7 @@ impl Daemon {
         }
         let Some(server) = config.server.clone() else {
             self.remote.lock().take();
+            self.failed.lock().clear();
             tracing::info!("not paired yet; waiting for `dyskova pair`");
             return Ok(());
         };
@@ -99,7 +106,7 @@ impl Daemon {
         remote.upload.set_rate(config.upload_limit);
         remote.download.set_rate(config.download_limit);
 
-        let mut problems = Vec::new();
+        let mut failed = BTreeMap::new();
         for mount in &config.mounts {
             if let Some(disk) = self.disks.lock().get_mut(&mount.disk) {
                 disk.engine.store.lock().set_limit(mount.cache_limit)?;
@@ -111,9 +118,13 @@ impl Daemon {
                     tracing::info!("mounted {} at {}", mount.name, mount.mountpoint.display());
                     self.disks.lock().insert(mount.disk, disk);
                 }
-                Err(e) => problems.push(format!("{}: {e:#}", mount.name)),
+                Err(e) => {
+                    failed.insert(mount.disk, (mount.clone(), format!("{e:#}")));
+                }
             }
         }
+        let problems: Vec<_> = failed.values().map(|(m, e)| format!("{}: {e}", m.name)).collect();
+        *self.failed.lock() = failed;
         if problems.is_empty() { Ok(()) } else { bail!("{}", problems.join("; ")) }
     }
 
@@ -126,7 +137,7 @@ impl Daemon {
             remote.clone(),
             self.stop.child_token(),
         )?;
-        let mounted = frontend::mount(&engine, &mount.mountpoint, mount.allow_other)?;
+        let mounted = frontend::mount(&engine, mount)?;
         let mut tasks = sync::start(&engine);
         let name = mount.name.clone();
         tokio::spawn(async move {
@@ -158,13 +169,32 @@ impl Daemon {
         for disk in self.disks.lock().values() {
             if let Ok(rest) = path.strip_prefix(&disk.config.mountpoint) {
                 let rest = rest.to_str().context("the path is not valid Unicode")?;
-                return Ok((disk.engine.clone(), rest.to_owned()));
+                return Ok((disk.engine.clone(), frontend::inside(rest)));
             }
         }
         bail!("{} is not on a Dyskova disk", path.display())
     }
 
     fn status(&self) -> Result<Vec<DiskStatus>> {
+        let online = self.remote.lock().as_ref().is_some_and(|r| r.offline_reason().is_none());
+        let failed: Vec<_> = self
+            .failed
+            .lock()
+            .values()
+            .map(|(mount, problem)| {
+                Ok(DiskStatus {
+                    name: mount.name.clone(),
+                    mountpoint: mount.mountpoint.clone(),
+                    mounted: false,
+                    online,
+                    problem: Some(problem.clone()),
+                    virtual_size: 0,
+                    used: 0,
+                    stats: ClientStats { cache_limit: mount.cache_limit, ..Default::default() },
+                    problems: Vec::new(),
+                })
+            })
+            .collect();
         self.disks
             .lock()
             .values()
@@ -183,6 +213,7 @@ impl Daemon {
                     problems: d.engine.store.lock().problems()?,
                 })
             })
+            .chain(failed)
             .collect()
     }
 
@@ -212,7 +243,7 @@ impl Daemon {
                     let i = disk.engine.store.lock();
                     for node in i.pins()? {
                         let inside = i.path(&node)?;
-                        let full = disk.config.mountpoint.join(inside.trim_start_matches('/'));
+                        let full = frontend::outside(&disk.config.mountpoint, &inside);
                         paths.push(full.display().to_string());
                     }
                 }
@@ -254,8 +285,7 @@ impl Handler for Daemon {
 
 /// Runs until `stop` is cancelled.
 pub async fn run(dir: PathBuf, stop: CancellationToken) -> Result<()> {
-    std::fs::create_dir_all(&dir)
-        .with_context(|| format!("cannot create data folder {}", dir.display()))?;
+    crate::config::create_data_dir(&dir)?;
     let daemon = Daemon::new(&dir, stop.clone());
     let control = tokio::spawn({
         let (dir, daemon) = (dir.clone(), daemon.clone());
@@ -272,8 +302,22 @@ pub async fn run(dir: PathBuf, stop: CancellationToken) -> Result<()> {
             tracing::error!("some disks could not be mounted: {e:#}");
         }
     }
+    // A drive letter may become free, and WinFsp may be installed later.
+    let retry = async {
+        let mut every = tokio::time::interval(Duration::from_secs(30));
+        loop {
+            every.tick().await;
+            if !daemon.failed.lock().is_empty() {
+                let _guard = daemon.reloading.lock().await;
+                if let Err(e) = tokio::task::block_in_place(|| daemon.reload()) {
+                    tracing::debug!("still not mounted: {e:#}");
+                }
+            }
+        }
+    };
     tokio::select! {
         () = stop.cancelled() => {}
+        () = retry => {}
         result = control => {
             tracing::error!("the control channel failed");
             result??;

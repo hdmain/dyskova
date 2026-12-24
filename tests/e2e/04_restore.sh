@@ -17,12 +17,12 @@ add_mount a data 64M; add_mount b data 64M
 A="$WORK/mnt-a"; B="$WORK/mnt-b"
 
 step "backup"
-mkdir "$A/docs"; random_file "$A/docs/big" $((9 * MIB)); echo v1 >"$A/docs/changed"; echo x >"$A/moved"; echo x >"$A/deleted"
+mkdir "$A/private-documents"; random_file "$A/private-documents/big" $((9 * MIB)); echo v1 >"$A/private-documents/changed"; echo x >"$A/moved"; echo x >"$A/deleted"
 cli a flush --timeout 40 >/dev/null
-first="$(sum "$A/docs/big")"
+first="$(sum "$A/private-documents/big")"
 srv backup >/dev/null
 eq "$(srv backup --list s3 | wc -l)" 1 "one backup at the provider"
-if grep -raqE "docs|BEGIN PRIVATE|SQLite format" "$WORK/s3/bucket/main"; then fail "readable metadata at the provider"; fi
+if grep -raqE "private-documents|BEGIN PRIVATE|SQLite format" "$WORK/s3/bucket/main"; then fail "readable metadata at the provider"; fi
 ok "the backup is encrypted"
 srv settings backup_interval_secs=1 >/dev/null
 echo auto >"$A/auto"; cli a flush --timeout 20 >/dev/null
@@ -35,7 +35,7 @@ count="$(srv backup --list s3 | wc -l)"
 
 step "changes after the backup"
 wait_for 10 "b is up to date" test -f "$B/auto"
-echo v2 >"$A/docs/changed"; mkdir "$A/late"; random_file "$A/late/file" $((5 * MIB)); mv "$A/moved" "$A/docs/moved"; rm "$A/deleted"
+echo v2 >"$A/private-documents/changed"; mkdir "$A/late"; random_file "$A/late/file" $((5 * MIB)); mv "$A/moved" "$A/private-documents/moved"; rm "$A/deleted"
 cli a flush --timeout 40 >/dev/null
 late="$(sum "$A/late/file")"
 wait_for 10 "b has the late changes" bash -c "cmp '$A/late/file' '$B/late/file' && [ ! -e '$B/deleted' ]"
@@ -65,14 +65,14 @@ cli a flush --timeout 60 >/dev/null; cli b flush --timeout 60 >/dev/null
 # The clients no longer remember a file that was deleted after the backup, so
 # it comes back; that is safer than the opposite.
 settled() {
-    diff -r "$A" "$B" && [ "$(cat "$A/docs/changed")" = v2 ] && [ ! -e "$A/moved" ] && [ -e "$A/docs/moved" ] &&
+    diff -r "$A" "$B" && [ "$(cat "$A/private-documents/changed")" = v2 ] && [ ! -e "$A/moved" ] && [ -e "$A/private-documents/moved" ] &&
         [ -e "$A/deleted" ] && [ "$(find "$A" | wc -l)" = 9 ]
 }
 wait_for 20 "devices reconnect and bring back later changes" settled
 start_client c; pair c ann >/dev/null; add_mount c data 64M
 C="$WORK/mnt-c"
 wait_for 15 "a new device sees everything" bash -c "diff <(cd '$A'; find . | sort) <(cd '$C'; find . | sort)"
-eq "$(sum "$C/docs/big")" "$first" "old data is intact"
+eq "$(sum "$C/private-documents/big")" "$first" "old data is intact"
 eq "$(sum "$C/late/file")" "$late" "data uploaded after the backup is intact"
 srv disk check data --read | grep -q ", 0 bad," || fail "damaged chunks"
 ok "every chunk is intact"

@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
-fn engine(dir: &Path) -> Arc<Engine> {
+pub fn engine(dir: &Path) -> Arc<Engine> {
     let server = ServerConfig {
         address: "127.0.0.1:9".into(),
         fingerprint: [0; 32],

@@ -532,7 +532,18 @@ fn detach(mountpoint: &Path) {
     let _ = Command::new("fusermount3").args(["-u", "-z", "--"]).arg(mountpoint).status();
 }
 
-pub fn mount(engine: &Arc<Engine>, mountpoint: &Path, allow_other: bool) -> Result<Mounted> {
+/// Path inside the disk, with `/` between its parts.
+pub fn inside(path: &str) -> String {
+    path.to_owned()
+}
+
+/// Full path on this computer of a path inside the disk.
+pub fn outside(mountpoint: &Path, inside: &str) -> std::path::PathBuf {
+    mountpoint.join(inside.trim_start_matches('/'))
+}
+
+pub fn mount(engine: &Arc<Engine>, config: &crate::config::MountConfig) -> Result<Mounted> {
+    let mountpoint = &*config.mountpoint;
     if let Err(e) = std::fs::metadata(mountpoint) {
         if e.raw_os_error() == Some(libc::ENOTCONN) {
             // The previous process was killed and left a dead mount behind.
@@ -557,8 +568,8 @@ pub fn mount(engine: &Arc<Engine>, mountpoint: &Path, allow_other: bool) -> Resu
         listings: Mutex::default(),
         next_listing: AtomicU64::new(1),
     };
-    let mut config = Config::default();
-    config.mount_options = vec![
+    let mut options = Config::default();
+    options.mount_options = vec![
         MountOption::FSName("dyskova".into()),
         MountOption::Subtype("dyskova".into()),
         MountOption::DefaultPermissions,
@@ -566,9 +577,9 @@ pub fn mount(engine: &Arc<Engine>, mountpoint: &Path, allow_other: bool) -> Resu
         MountOption::NoDev,
         MountOption::NoAtime,
     ];
-    config.acl = if allow_other { SessionACL::All } else { SessionACL::Owner };
-    config.n_threads = Some(4);
-    let session = fuser::spawn_mount2(fs, mountpoint, &config)
+    options.acl = if config.allow_other { SessionACL::All } else { SessionACL::Owner };
+    options.n_threads = Some(4);
+    let session = fuser::spawn_mount2(fs, mountpoint, &options)
         .with_context(|| format!("cannot mount {}", mountpoint.display()))?;
     let notifier = session.notifier();
     engine.set_invalidator(Box::new(move |list| {

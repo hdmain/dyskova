@@ -214,6 +214,8 @@ impl Remote {
         let mut fresh = false;
         loop {
             let (mut stream, reused) = self.stream(fresh).await?;
+            // Another request may have noticed the new epoch while this one was
+            // connecting, so the check in `connect` alone is not enough.
             if epoch.is_some() && epoch != self.epoch() {
                 self.give_back(stream);
                 bail!("the server was restored from a backup");
@@ -245,21 +247,24 @@ impl Remote {
         }
     }
 
+    /// Asks for changes after `since`, a number that only means something while
+    /// the server has the given epoch.
     pub async fn changes(
         &self,
         disk: Id,
+        epoch: Id,
         since: u64,
         wait: Duration,
     ) -> Result<(Vec<NodeInfo>, u64, bool)> {
         let request = Request::GetChanges { disk, since, wait_ms: wait.as_millis() as u32 };
-        match self.call(&request, REQUEST_TIMEOUT + wait).await? {
+        match self.call_in(Some(epoch), &request, REQUEST_TIMEOUT + wait).await? {
             Response::Changes { nodes, next, more } => Ok((nodes, next, more)),
             other => bail!("unexpected answer: {other:?}"),
         }
     }
 
-    pub async fn node(&self, disk: Id, id: Id) -> Result<Option<NodeInfo>> {
-        match self.call(&Request::GetNode { disk, id }, REQUEST_TIMEOUT).await? {
+    pub async fn node(&self, disk: Id, epoch: Id, id: Id) -> Result<Option<NodeInfo>> {
+        match self.call_in(Some(epoch), &Request::GetNode { disk, id }, REQUEST_TIMEOUT).await? {
             Response::Node(n) => Ok(n),
             other => bail!("unexpected answer: {other:?}"),
         }

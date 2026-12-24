@@ -34,9 +34,12 @@ pub struct MountConfig {
     pub name: String,
     pub mountpoint: PathBuf,
     pub cache_limit: u64,
-    /// Let other users of this computer open the files (Linux).
+    /// Let other users of this computer open the files.
     #[serde(default)]
     pub allow_other: bool,
+    /// Windows account that added the disk and may use it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -93,6 +96,10 @@ impl Config {
                 toml::from_str(&text).with_context(|| format!("{} is invalid", path.display()))
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            #[cfg(windows)]
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                bail!("open the terminal as administrator to manage Dyskova")
+            }
             Err(e) => Err(e).with_context(|| format!("cannot read {}", path.display())),
         }
     }
@@ -100,8 +107,7 @@ impl Config {
     /// Replaces the file atomically. It contains the device token, so only the
     /// owner may read it.
     pub fn save(&self, dir: &Path) -> Result<()> {
-        std::fs::create_dir_all(dir)
-            .with_context(|| format!("cannot create data folder {}", dir.display()))?;
+        create_data_dir(dir)?;
         let tmp = dir.join("client.toml.new");
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create(true).truncate(true);
@@ -134,6 +140,15 @@ impl Config {
         self.mounts.push(mount);
         Ok(())
     }
+}
+
+pub fn create_data_dir(dir: &Path) -> Result<()> {
+    #[cfg(windows)]
+    crate::windows::create_private_dir(dir)?;
+    #[cfg(not(windows))]
+    std::fs::create_dir_all(dir)
+        .with_context(|| format!("cannot create data folder {}", dir.display()))?;
+    Ok(())
 }
 
 /// Default data folder: the one created for the service if there is one.
@@ -185,6 +200,7 @@ mod tests {
             mountpoint: if cfg!(windows) { "X:".into() } else { "/mnt/x".into() },
             cache_limit: 1,
             allow_other: false,
+            owner: None,
         };
         config.add_mount(mount.clone()).unwrap();
         assert!(config.add_mount(mount).is_err());

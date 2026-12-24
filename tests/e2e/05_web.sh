@@ -1,5 +1,12 @@
 #!/usr/bin/env bash
 # Stage 3: the web panel in a real browser (headless Chromium over HTTPS).
+# Chrome aborts running requests with ERR_NETWORK_CHANGED when an interface of the
+# machine changes, for example when another suite starts a container. A network
+# namespace of its own keeps this suite apart.
+if [ -z "${E2E_OWN_NET:-}" ]; then
+    E2E_OWN_NET=1 exec unshare --net -- bash "$0" "$@"
+fi
+ip link set lo up
 PORT="${E2E_PORT:-17450}"
 . "$(dirname "$0")/common.sh"
 command -v chromedriver >/dev/null && python3 -c 'import selenium' 2>/dev/null ||

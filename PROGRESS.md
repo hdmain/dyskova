@@ -9,7 +9,7 @@ Work happens in five stages, one commit each. To resume, read this file, then
 | 2 | crypt, S3, metadata backup and restore | done, tested in a local Linux distro |
 | 3 | Web panel | done, tested in a local Linux distro |
 | 4 | union, chunker, compress, combine, alias, WebDAV, Google Drive | done, tested in a local Linux distro; Google Drive untested |
-| 5 | Windows client, installers | in progress |
+| 5 | Windows client, installers | done; tested except mounting on Windows, see below |
 
 ## Where tests ran
 
@@ -78,6 +78,36 @@ all parts, restore from WebDAV.
 Not tested: **Google Drive** (needs an account with an OAuth client; only the refusal of
 wrong credentials was seen), Nextcloud and other WebDAV servers.
 
+## Stage 5 results
+
+| Command | Result |
+| --- | --- |
+| `scripts/check.sh` on Linux | fmt and clippy clean, 65 tests pass (client 12, common 12, server 41) |
+| `scripts/check.sh` on Windows | fmt and clippy clean, 31 tests pass (client 19, common 12) |
+| `scripts/e2e.sh` | all six suites pass, 178 checks |
+| `scripts/test-windows.ps1` | 5 checks pass on Windows 11 against a server in WSL, over TCP |
+| `tests/packages/deb.sh` | 25 checks pass on `debian:13` and on `ubuntu:22.04` |
+| `tests/packages/docker.sh` | 9 checks pass; `packaging/compose.yaml` starts |
+| `tests/packages/msi.sh` | 16 checks pass in Wine 10 |
+| ARM64 programs with `qemu-aarch64` | suites 01, 02, 03, 04 and 06 pass |
+
+Covered: install, upgrade, removal, purge and a new installation with the data still there,
+the Windows drive functions called without the driver, names and case, access rules, a file
+twice as large as the cache uploaded and read back on Windows.
+
+Not tested:
+
+- **Mounting a drive on Windows.** It needs the WinFsp driver, which needs administrator
+  rights to install. The functions WinFsp calls are tested, WinFsp calling them is not.
+- **The MSI on Windows itself.** Windows Installer unpacks it, but a real installation needs
+  administrator rights. Install, upgrade and removal ran in Wine.
+- **QUIC from Windows** (WSL forwards only TCP), Windows on ARM.
+- **ARM64 hardware** and the ARM64 Docker image. The programs in it ran in emulation.
+
+Found and fixed at this stage: after a restore, a client that opened two connections at the
+same moment could miss it and compare its files up to 25 seconds late (3 of 30 runs before
+the fix, none of 98 after it).
+
 ## Commands
 
 ```sh
@@ -85,4 +115,7 @@ scripts/check.sh                                   # fmt, clippy, unit tests
 DYSKOVA_TARGET=local scripts/deploy-test.sh        # on the machine itself, as root
 DYSKOVA_TARGET=local scripts/e2e.sh                # all suites, or: e2e.sh 02
 DYSKOVA_SSH=root@192.168.0.154 scripts/deploy-test.sh
+scripts/package.sh                                 # packages and images into dist/
+scripts/package-msi.sh dyskova.exe                 # Windows installer
+tests/packages/deb.sh ubuntu:22.04                 # also docker.sh and msi.sh
 ```

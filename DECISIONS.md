@@ -111,6 +111,38 @@
 - **A code of the second factor works once.**
 - **Deleting a disk** removes its metadata at once and its data in the background.
 
+## Windows client
+
+- **Binding `winfsp_wrs` (MIT)** instead of `winfsp` (LGPL), so the client can keep its
+  license. `vendor/winfsp_wrs_sys` is a changed copy that links WinFsp by the name of its
+  DLL. The client builds without WinFsp and starts without it; only mounting needs it.
+- **The service runs as LocalSystem**, so drives are visible in every session. Its data
+  folder is readable only for the system and administrators, because it holds the access
+  token. That is why commands need a terminal opened as administrator.
+- **The person who adds a disk owns it.** Others get access with `--allow-other`.
+- **Upper and lower case do not matter**, but are kept. If a folder made on Linux holds two
+  names that differ only in case, the exact spelling wins.
+- **Characters Windows forbids** (`:`, `?`, a dot at the end and others) are shown as
+  characters of a private Unicode range, the same way WSL does it.
+- **Symbolic links** appear as small read-only files with the target as their content.
+- **Read-only** on Windows means that the owner has no write permission on Linux.
+
+## Packages
+
+- **Programs are built on Ubuntu 22.04** (glibc 2.35), so they run there, on Debian 12 and
+  on anything newer.
+- **ARM64 is cross-compiled.** The final Docker stage runs no commands, so no emulation is
+  needed to build the image.
+- **The image has no shell** and runs as user 10001 with a read-only root.
+- **Removing a package never deletes data**, not even `apt purge`. A client cache can hold
+  the only copy of a change.
+- **The client package brings a service per user** (`dyskova-client@USER`), because FUSE
+  mounts belong to a user. The service starts the program as that user, not as root.
+- **The MSI is built with wixl**, which runs on Linux and in CI. The `.wxs` file is in the
+  format of WiX 3.
+- **A disk that cannot be mounted is shown in `dyskova status`** with the reason and tried
+  again every 30 seconds.
+
 ## Tests
 
 - **No password login.** The scripts use SSH keys only and never ask for a password.

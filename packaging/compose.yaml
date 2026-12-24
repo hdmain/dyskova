@@ -1,0 +1,20 @@
+# Dyskova server in Docker:  docker compose -f packaging/compose.yaml up -d
+# First start:               docker exec dyskova-server dyskova-server setup-code
+services:
+  dyskova-server:
+    image: dyskova-server:0.1.0
+    container_name: dyskova-server
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: [/tmp]
+    ports:
+      - "7443:7443/udp"
+      - "7443:7443/tcp"
+      - "8443:8443/tcp"
+    volumes:
+      - dyskova-data:/var/lib/dyskova
+
+volumes:
+  dyskova-data:

@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/common", "crates/server", "crates/client"]
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.1.0"
@@ -38,6 +39,10 @@ tokio-util = { version = "0.7", features = ["rt"] }
 toml = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# Links WinFsp by name, so its SDK is not needed; see the README there.
+[patch.crates-io]
+winfsp_wrs_sys = { path = "vendor/winfsp_wrs_sys" }
 
 [profile.release]
 lto = "thin"

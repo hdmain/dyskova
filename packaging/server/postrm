@@ -1,0 +1,21 @@
+#!/bin/sh
+set -e
+unit=dyskova-server.service
+if [ -d /run/systemd/system ]; then
+    systemctl --system daemon-reload >/dev/null || true
+fi
+if [ -x /usr/bin/deb-systemd-helper ]; then
+    case "$1" in
+        remove) deb-systemd-helper mask "$unit" >/dev/null || true ;;
+        purge)
+            deb-systemd-helper purge "$unit" >/dev/null || true
+            deb-systemd-helper unmask "$unit" >/dev/null || true
+            ;;
+    esac
+fi
+# Files of users and the encryption key are never deleted by the package.
+if [ "$1" = purge ] && [ -d /var/lib/dyskova ]; then
+    echo "The data in /var/lib/dyskova and the user dyskova were kept."
+    echo "Delete them yourself if you are sure that nobody needs them."
+fi
+exit 0

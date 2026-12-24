@@ -58,7 +58,8 @@ class Browser:
                 pass
             time.sleep(0.1)
         self.shot("failure")
-        raise AssertionError(f"{what} did not happen; page shows: {self.text()[:1500]}")
+        log = "\n".join(e["message"] for e in self.d.get_log("browser")[-5:])
+        raise AssertionError(f"{what} did not happen; browser log: {log}\npage shows: {self.text()[:1500]}")
 
     def text(self): return self.d.find_element(By.TAG_NAME, "body").text
     def see(self, text, seconds=15): return self.wait(f"text {text!r}", lambda: text in self.text(), seconds)

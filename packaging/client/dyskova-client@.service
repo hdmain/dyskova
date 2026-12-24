@@ -1,0 +1,21 @@
+[Unit]
+Description=Dyskova client for %i
+After=network-online.target
+Wants=network-online.target
+
+# The name after @ is the user who owns the mounted disks.
+[Service]
+Type=simple
+User=%i
+ExecStart=/usr/bin/dyskova --data-dir /var/lib/dyskova-client/%i run
+Restart=on-failure
+RestartSec=2
+StateDirectory=dyskova-client/%i
+StateDirectoryMode=0700
+UMask=0077
+LimitNOFILE=65536
+TimeoutStopSec=60
+# fusermount3 needs its set-user-ID bit, so NoNewPrivileges must stay off.
+
+[Install]
+WantedBy=multi-user.target

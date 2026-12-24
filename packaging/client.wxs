@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Windows installer of the client. Build it with scripts/package-msi.sh. -->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*" Name="Dyskova" Version="$(var.Version)" Language="1033"
+           Manufacturer="Dyskova developers" UpgradeCode="6A0E3B1B-9E0C-4E55-8C3B-2C3E4C0C6F51">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine"
+             Description="Virtual disks backed by encrypted cloud storage" />
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Dyskova is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramFiles64Folder">
+        <Directory Id="INSTALLDIR" Name="Dyskova">
+          <Component Id="Program" Guid="0B0C2A3C-5B0A-4C3F-93BE-0A1C7F0F5D11" Win64="yes">
+            <File Id="Exe" Source="$(var.Exe)" Name="dyskova.exe" KeyPath="yes" />
+            <!-- Data stays in ProgramData\Dyskova; the installer never touches it. -->
+            <ServiceInstall Id="Service" Name="Dyskova" DisplayName="Dyskova"
+                            Description="Mounts virtual disks and uploads changes."
+                            Type="ownProcess" Start="auto" ErrorControl="normal"
+                            Account="LocalSystem" Arguments="service" />
+            <ServiceControl Id="ServiceControl" Name="Dyskova" Start="install" Stop="both"
+                            Remove="uninstall" Wait="yes" />
+          </Component>
+          <Component Id="SearchPath" Guid="5E6D7C8B-20D1-4B67-8E2D-6E9B6D0B7A22" Win64="yes">
+            <RegistryValue Root="HKLM" Key="Software\Dyskova" Name="InstallDir" Type="string"
+                           Value="[INSTALLDIR]" KeyPath="yes" />
+            <Environment Id="Path" Name="PATH" Action="set" Part="last"
+                         System="yes" Value="[INSTALLDIR]" />
+          </Component>
+        </Directory>
+      </Directory>
+    </Directory>
+    <Feature Id="Main" Title="Dyskova" Level="1">
+      <ComponentRef Id="Program" />
+      <ComponentRef Id="SearchPath" />
+    </Feature>
+  </Product>
+</Wix>

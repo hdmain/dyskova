@@ -22,7 +22,7 @@ fi
 BIN="${DYSKOVA_BIN:-${CARGO_TARGET_DIR:-target}/$TRIPLE/release}"
 
 STAGE="$(echo 'mktemp -d /tmp/dyskova-deploy.XXXXXX' | remote)"
-upload "$BIN/dyskova-server" "$BIN/dyskova" packaging/dyskova-server.service packaging/server.toml "$STAGE/"
+upload "$BIN/dyskova-server" "$BIN/dyskova" packaging/server/dyskova-server.service packaging/server/server.toml "$STAGE/"
 
 remote "$STAGE" <<'REMOTE'
 set -euo pipefail
@@ -51,7 +51,9 @@ install -d -m 0755 /etc/dyskova
 [ -f /etc/dyskova/server.toml ] || install -m 0644 "$STAGE/server.toml" /etc/dyskova/server.toml
 install -d -m 0700 -o dyskova -g dyskova /var/lib/dyskova
 install -m 0755 "$STAGE/dyskova-server" "$STAGE/dyskova" /usr/bin/
-install -m 0644 "$STAGE/dyskova-server.service" /etc/systemd/system/
+# The same place as in the package, so that a package can replace it later.
+install -m 0644 "$STAGE/dyskova-server.service" /usr/lib/systemd/system/
+rm -f /etc/systemd/system/dyskova-server.service
 systemctl daemon-reload
 systemctl enable --quiet dyskova-server
 systemctl restart dyskova-server

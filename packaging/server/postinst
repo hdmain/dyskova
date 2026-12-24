@@ -1,0 +1,27 @@
+#!/bin/sh
+set -e
+unit=dyskova-server.service
+if [ "$1" = configure ]; then
+    getent passwd dyskova >/dev/null ||
+        useradd --system --user-group --home-dir /var/lib/dyskova --no-create-home \
+            --shell /usr/sbin/nologin dyskova
+    # Existing data is never changed.
+    [ -d /var/lib/dyskova ] || install -d -m 0700 -o dyskova -g dyskova /var/lib/dyskova
+    deb-systemd-helper unmask "$unit" >/dev/null || true
+    if deb-systemd-helper --quiet was-enabled "$unit"; then
+        deb-systemd-helper enable "$unit" >/dev/null || true
+    else
+        deb-systemd-helper update-state "$unit" >/dev/null || true
+    fi
+    if [ -d /run/systemd/system ]; then
+        systemctl --system daemon-reload >/dev/null || true
+        if [ -n "$2" ]; then action=restart; else action=start; fi
+        deb-systemd-invoke "$action" "$unit" >/dev/null ||
+            echo "Dyskova did not start. See: journalctl -u dyskova-server" >&2
+    fi
+    if [ -z "$2" ]; then
+        echo "Open https://THIS-COMPUTER:8443 and enter the code that this command shows:"
+        echo "  sudo -u dyskova dyskova-server setup-code"
+    fi
+fi
+exit 0

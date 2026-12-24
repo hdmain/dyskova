@@ -227,8 +227,7 @@ async fn push_batch(engine: &Arc<Engine>, captured: &mut Option<Captured>) -> Re
     if restored(engine).await?.is_some() {
         return Ok(false);
     }
-    let epoch = engine.store.lock().state("epoch")?;
-    let epoch = epoch.as_deref().and_then(Id::from_slice).context("the epoch is unknown")?;
+    let epoch = known_epoch(engine)?;
     let queue = engine.store.lock().first_ops(BATCH)?;
     let mut batch = Vec::new();
     for op in queue {
@@ -521,6 +520,12 @@ async fn pull_loop(engine: Arc<Engine>) {
     }
 }
 
+/// State of the server that this disk was last compared with.
+fn known_epoch(engine: &Engine) -> Result<Id> {
+    let epoch = engine.store.lock().state("epoch")?;
+    epoch.as_deref().and_then(Id::from_slice).context("the epoch is unknown")
+}
+
 /// Returns the new epoch when the server was restored from a backup and this
 /// disk was not compared with it yet.
 async fn restored(engine: &Engine) -> Result<Option<Id>> {
@@ -544,8 +549,9 @@ async fn pull(engine: &Arc<Engine>) -> Result<()> {
         tracing::warn!("the server was restored from a backup, comparing all files");
         return resync(engine, epoch).await;
     }
+    let epoch = known_epoch(engine)?;
     let since = engine.store.lock().state_u64("cursor")?;
-    let (nodes, next, _) = engine.remote.changes(engine.disk, since, LONG_POLL).await?;
+    let (nodes, next, _) = engine.remote.changes(engine.disk, epoch, since, LONG_POLL).await?;
     if nodes.is_empty() && next == since {
         return Ok(());
     }
@@ -562,7 +568,7 @@ async fn pull(engine: &Arc<Engine>) -> Result<()> {
         i.refresh_pins()
     })?;
     for id in unknown {
-        if let Some(info) = engine.remote.node(engine.disk, id).await? {
+        if let Some(info) = engine.remote.node(engine.disk, epoch, id).await? {
             engine.store.lock().tx(|i| {
                 apply_node(i, &info, engine.remote.device_name(), &mut changed)?;
                 Ok(i.recount()?)
@@ -586,12 +592,13 @@ async fn pull(engine: &Arc<Engine>) -> Result<()> {
 async fn resync(engine: &Arc<Engine>, epoch: Id) -> Result<()> {
     let (mut server, mut since) = (HashMap::new(), 0);
     loop {
-        let (nodes, next, more) = engine.remote.changes(engine.disk, since, Duration::ZERO).await?;
+        let (nodes, next, more) =
+            engine.remote.changes(engine.disk, epoch, since, Duration::ZERO).await?;
         since = next;
         for mut info in nodes {
             let has_data = info.kind == Kind::File && !info.deleted && info.size > 0;
             if has_data && info.chunks.is_none() {
-                match engine.remote.node(engine.disk, info.id).await? {
+                match engine.remote.node(engine.disk, epoch, info.id).await? {
                     Some(full) => info = full,
                     None => continue,
                 }
@@ -898,10 +905,15 @@ pub async fn flush(engine: &Engine, timeout: Duration) -> Result<()> {
             let i = engine.store.lock();
             (i.op_count()?, i.pending_bytes())
         };
-        if ops == 0 && bytes == 0 {
+        // A restored server may lack changes that were confirmed before.
+        let compared = engine.remote.epoch().is_none_or(|e| known_epoch(engine).ok() == Some(e));
+        if ops == 0 && bytes == 0 && compared {
             return Ok(());
         }
         if now_ns() > deadline {
+            if !compared {
+                bail!("the comparison with the restored server is not finished");
+            }
             let reason = engine.sync_error.lock().clone();
             let reason = reason.or_else(|| engine.remote.offline_reason()).unwrap_or_default();
             bail!("{ops} changes and {bytes} bytes are still waiting {reason}");

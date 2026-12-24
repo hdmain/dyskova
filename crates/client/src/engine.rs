@@ -29,6 +29,7 @@ pub const DEFAULT_WRITE_STALL: Duration = Duration::from_secs(30);
 
 /// Tells the kernel that something changed behind its back.
 #[derive(Clone, Debug)]
+#[cfg_attr(windows, allow(dead_code, reason = "Windows asks again after a second"))]
 pub enum Invalidate {
     Data(i64),
     Name(i64, String),
@@ -198,6 +199,7 @@ impl Engine {
         }))
     }
 
+    #[cfg_attr(windows, allow(dead_code, reason = "Windows asks again after a second"))]
     pub fn set_invalidator(&self, f: Invalidator) {
         let _ = self.invalidator.set(f);
     }
@@ -250,6 +252,7 @@ impl Engine {
         self.store.lock().node(ino)
     }
 
+    #[cfg_attr(windows, allow(dead_code, reason = "Windows opens files by path"))]
     pub fn lookup(&self, parent: i64, name: &str) -> FsResult<Node> {
         let i = self.store.lock();
         let dir = i.node(parent)?;
@@ -270,7 +273,7 @@ impl Engine {
     pub fn resolve(&self, path: &str, ignore_case: bool) -> FsResult<Node> {
         let i = self.store.lock();
         let mut at = i.node(ROOT_INO)?;
-        for part in path.split(['/', '\\']).filter(|p| !p.is_empty()) {
+        for part in path.split('/').filter(|p| !p.is_empty()) {
             let next =
                 if ignore_case { i.child_ignore_case(at.id, part)? } else { i.child(at.id, part)? };
             at = next.ok_or(FsError::NotFound)?;
