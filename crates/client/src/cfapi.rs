@@ -500,7 +500,8 @@ pub fn dehydrate(file: &File) -> Result<()> {
 /// registration that also adds an entry to the sidebar.
 #[cfg(test)]
 pub fn register_plain(root: &Path) -> Result<()> {
-    let name: Vec<u16> = "Dyskova test\0".encode_utf16().collect();
+    // Some versions of Windows keep only the last folder of a provider that has no account.
+    let name = wide(Path::new(&format!("Dyskova test {}", Id::random())));
     let version: Vec<u16> = "1\0".encode_utf16().collect();
     let registration = CF_SYNC_REGISTRATION {
         StructSize: size_of::<CF_SYNC_REGISTRATION>() as u32,
@@ -650,32 +651,19 @@ pub fn connect(root: &Path, provider: Arc<dyn Provider>) -> Result<Connection> {
         entry(CF_CALLBACK_TYPE_NOTIFY_FILE_CLOSE_COMPLETION, Some(on_use as _)),
         entry(CF_CALLBACK_TYPE_NONE, None),
     ];
-    const NOT_FOUND: i32 = 1168;
-    let mut attempt = 1;
-    loop {
-        let mut key = 0;
-        // SAFETY: the table ends with its end mark, and the context lives in a box that the
-        // result keeps until the folder is disconnected.
-        let result = check(unsafe {
-            CfConnectSyncRoot(
-                wide(root).as_ptr(),
-                table.as_ptr(),
-                (&raw const *shared).cast(),
-                CF_CONNECT_FLAG_NONE,
-                &mut key,
-            )
-        });
-        match result {
-            Ok(()) => return Ok(Connection { key, _shared: shared }),
-            // Seen on a new Windows right after the registration of its first folders.
-            Err(e) if e.raw_os_error() == Some(NOT_FOUND) && attempt < 20 => {
-                tracing::debug!("the folder is not known yet, attempt {attempt}");
-                std::thread::sleep(std::time::Duration::from_millis(250));
-                attempt += 1;
-            }
-            Err(e) => return Err(e),
-        }
-    }
+    let mut key = 0;
+    // SAFETY: the table ends with its end mark, and the context lives in a box that the
+    // result keeps until the folder is disconnected.
+    check(unsafe {
+        CfConnectSyncRoot(
+            wide(root).as_ptr(),
+            table.as_ptr(),
+            (&raw const *shared).cast(),
+            CF_CONNECT_FLAG_NONE,
+            &mut key,
+        )
+    })?;
+    Ok(Connection { key, _shared: shared })
 }
 
 /// # Safety
