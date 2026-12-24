@@ -8,7 +8,8 @@ use std::sync::Arc;
 
 /// Each entry upgrades the schema by one version. Entries must never change
 /// after a release; append new ones instead.
-const MIGRATIONS: &[&str] = &[r#"
+const MIGRATIONS: &[&str] = &[
+    r#"
 CREATE TABLE meta (key TEXT PRIMARY KEY, value BLOB NOT NULL) WITHOUT ROWID;
 CREATE TABLE users (
     id BLOB PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, pw_hash TEXT NOT NULL,
@@ -75,7 +76,16 @@ CREATE TABLE device_stats (
     disk BLOB NOT NULL REFERENCES disks(id) ON DELETE CASCADE,
     stats TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (device, disk)
 ) WITHOUT ROWID;
-"#];
+"#,
+    r#"
+ALTER TABLE users ADD COLUMN totp_secret BLOB;
+ALTER TABLE users ADD COLUMN totp_step INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE deleted_disks (
+    id BLOB PRIMARY KEY, name TEXT NOT NULL, storage TEXT NOT NULL REFERENCES storages(name),
+    at INTEGER NOT NULL
+) WITHOUT ROWID;
+"#,
+];
 
 pub struct Db {
     conn: Mutex<Connection>,

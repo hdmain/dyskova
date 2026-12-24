@@ -88,6 +88,33 @@ impl StorageConfig {
         }
     }
 
+    /// Fields that are never sent back to a browser.
+    fn secrets(&mut self) -> Vec<&mut String> {
+        match self {
+            Self::S3 { secret_key, .. } => vec![secret_key],
+            Self::Local { .. } | Self::Crypt { .. } => vec![],
+        }
+    }
+
+    /// Copy with empty secrets.
+    pub fn redacted(&self) -> Self {
+        let mut copy = self.clone();
+        copy.secrets().into_iter().for_each(String::clear);
+        copy
+    }
+
+    /// Takes over the secrets of `old` where this configuration has none.
+    pub fn keep_secrets(&mut self, old: &Self) {
+        let mut old = old.clone();
+        if old.kind() == self.kind() {
+            for (new, old) in self.secrets().into_iter().zip(old.secrets()) {
+                if new.is_empty() {
+                    new.clone_from(old);
+                }
+            }
+        }
+    }
+
     /// Whether both describe the same place, perhaps with other credentials.
     pub fn same_place(&self, other: &Self) -> bool {
         match (self, other) {
@@ -188,6 +215,28 @@ pub fn save(
     providers(c, vault, name)?;
     for disk_storage in used_by_disks(c)? {
         check_for_disk(c, vault, &disk_storage)?;
+    }
+    db::bump(c, "storages_version")
+}
+
+/// Removes a storage that nothing refers to. The data in it stays.
+pub fn remove(c: &Connection, vault: Option<&Vault>, name: &str) -> Result<()> {
+    let used: bool = c.query_row(
+        "SELECT EXISTS (SELECT 1 FROM disks WHERE storage = ?1)
+             OR EXISTS (SELECT 1 FROM deleted_disks WHERE storage = ?1)",
+        [name],
+        |r| r.get(0),
+    )?;
+    if used {
+        bail!("a disk uses this storage, or its data is still being deleted");
+    }
+    for (other, _) in names(c)? {
+        if other != name && load(c, vault, &other)?.below().contains(&name) {
+            bail!("storage {other:?} is built on top of this one");
+        }
+    }
+    if c.execute("DELETE FROM storages WHERE name = ?1", [name])? == 0 {
+        bail!("storage {name:?} does not exist");
     }
     db::bump(c, "storages_version")
 }

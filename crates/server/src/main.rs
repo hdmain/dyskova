@@ -10,12 +10,14 @@ mod chunks;
 mod config;
 mod control;
 mod db;
+mod logs;
 mod meta;
 mod storage;
 #[cfg(test)]
 mod tests;
 mod transfer;
 mod vault;
+mod web;
 
 use anyhow::{Context, Result, bail};
 use app::App;
@@ -27,6 +29,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use storage::StorageConfig;
 use tokio_util::sync::CancellationToken;
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
 use vault::{Keystore, Secret, Vault};
 
 #[derive(Parser)]
@@ -79,6 +83,8 @@ enum Command {
         #[arg(long)]
         manual_unlock: bool,
     },
+    /// Show the code that the web panel asks for at the first start
+    SetupCode,
     /// Print a one-time code that pairs a device with a user
     Pair { user: String },
     /// Show or change settings
@@ -126,6 +132,10 @@ enum UserCommand {
     },
     /// List users
     List,
+    /// Set a new password for a user, read from the terminal or standard input
+    Password { name: String },
+    /// Turn off the second factor of a user who lost their phone
+    ResetTotp { name: String },
 }
 
 #[derive(Subcommand)]
@@ -225,18 +235,19 @@ fn drop_root(data_dir: &Path) -> Result<()> {
 fn main() -> Result<()> {
     let cli = Cli::parse();
     let config = Config::load(&cli.config)?;
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_env("DYSKOVA_LOG")
-                .unwrap_or_else(|_| "info,quinn=warn".into()),
-        )
-        .with_writer(std::io::stderr)
-        .with_ansi(false)
-        .init();
     rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
         .map_err(|_| anyhow::anyhow!("cannot set up cryptography"))?;
     drop_root(&config.data_dir)?;
+    // Only the service keeps its log for the panel.
+    let logs = match cli.command {
+        Command::Run => Some(logs::start(&config.data_dir).context("cannot open the log")?),
+        _ => None,
+    };
+    let filter = tracing_subscriber::EnvFilter::try_from_env("DYSKOVA_LOG")
+        .unwrap_or_else(|_| "info,quinn=warn".into());
+    let output = tracing_subscriber::fmt::layer().with_writer(std::io::stderr).with_ansi(false);
+    tracing_subscriber::registry().with(filter).with(output).with(logs).init();
     tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(execute(cli, config))
 }
 
@@ -393,6 +404,26 @@ async fn execute(cli: Cli, config: Config) -> Result<()> {
             let role = if admin { Role::Admin } else { Role::User };
             app.db.tx(|c| auth::create_user(c, &name, &hash, role))?;
             println!("user {name} created");
+            Ok(())
+        }
+        Command::User(UserCommand::Password { name }) => {
+            let password = read_secret("New password", true)?;
+            auth::check_password_rules(&password)?;
+            let hash = auth::hash_password(&password)?;
+            app.db.tx(|c| auth::set_password(c, auth::user_by_name(c, &name)?, &hash))?;
+            println!("password changed");
+            Ok(())
+        }
+        Command::User(UserCommand::ResetTotp { name }) => {
+            app.db.tx(|c| auth::set_totp(c, auth::user_by_name(c, &name)?, None, 0))?;
+            println!("second factor of {name} turned off");
+            Ok(())
+        }
+        Command::SetupCode => {
+            if !web::setup::is_needed(&app)? {
+                bail!("this server is already set up");
+            }
+            println!("{}", web::setup::code(&app)?);
             Ok(())
         }
         Command::User(UserCommand::List) => app.db.read(|c| {
@@ -564,15 +595,21 @@ async fn serve(app: Arc<App>) -> Result<()> {
     if app.is_locked() {
         tracing::warn!("the server is locked; run: dyskova-server keys unlock");
     }
+    let sampler = app.clone();
+    tokio::spawn(async move { sampler.sample_traffic().await });
+    let mut panel = tokio::spawn(web::run(app.clone(), stop.clone()));
     let mut transfer = tokio::spawn(transfer::run(app, stop.clone()));
 
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     tokio::select! {
         result = &mut transfer => return result?,
+        result = &mut panel => return result?,
         _ = term.recv() => {}
         _ = tokio::signal::ctrl_c() => {}
     }
     tracing::info!("shutting down");
     stop.cancel();
-    transfer.await?
+    let (transfer, panel) = tokio::join!(transfer, panel);
+    transfer??;
+    panel?
 }

@@ -659,6 +659,16 @@ pub fn record_chunk(
     Ok(())
 }
 
+pub fn check_disk_values(name: &str, virtual_size: u64) -> Result<()> {
+    if name.trim().is_empty() || name.len() > 64 {
+        bail!("the disk name must have 1 to 64 characters");
+    }
+    if virtual_size < CHUNK_SIZE as u64 || virtual_size > i64::MAX as u64 {
+        bail!("the virtual size is out of range");
+    }
+    Ok(())
+}
+
 pub fn create_disk(
     c: &Connection,
     name: &str,
@@ -666,12 +676,7 @@ pub fn create_disk(
     storage: &str,
     virtual_size: u64,
 ) -> Result<Id> {
-    if name.trim().is_empty() || name.len() > 64 {
-        bail!("the disk name must have 1 to 64 characters");
-    }
-    if virtual_size < CHUNK_SIZE as u64 || virtual_size > i64::MAX as u64 {
-        bail!("the virtual size is out of range");
-    }
+    check_disk_values(name, virtual_size)?;
     let id = Id::random();
     c.execute(
         "INSERT INTO disks (id, name, owner, storage, virtual_size, created_at)
@@ -695,4 +700,25 @@ pub fn create_disk(
     };
     insert(c, id, &root)?;
     Ok(id)
+}
+
+/// Removes a disk with all its files. Its objects are deleted later.
+pub fn delete_disk(c: &Connection, disk: Id) -> Result<()> {
+    let changed = c.execute(
+        "INSERT INTO deleted_disks (id, name, storage, at)
+         SELECT id, name, storage, ?2 FROM disks WHERE id = ?1",
+        params![disk.0, now_secs()],
+    )?;
+    if changed == 0 {
+        bail!("the disk does not exist");
+    }
+    c.execute("DELETE FROM disks WHERE id = ?1", [disk.0])?;
+    Ok(())
+}
+
+/// Disks deleted before `before`, with the storage that still has their objects.
+pub fn deleted_disks(c: &Connection, before: i64) -> Result<Vec<(Id, String)>> {
+    let mut stmt = c.prepare_cached("SELECT id, storage FROM deleted_disks WHERE at <= ?1")?;
+    let rows = stmt.query_map([before], |r| Ok((blob_id(r, 0)?, r.get(1)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }

@@ -72,6 +72,25 @@
 - **Conflicts:** the file from the other device keeps its name; the local version
   becomes a copy named after this device.
 
+## Web panel
+
+- **Plain JavaScript, embedded in the server.** No build step, no external files. Text
+  is written through DOM nodes only, and the content security policy forbids inline code.
+- **First setup needs a code from the server's command line**, so nobody on the network
+  can claim a new server. There is no default password.
+- **The encryption password must differ from the sign-in password**, and setup ends only
+  after the recovery key was typed in.
+- **Sessions live in memory:** one hour without use, twelve hours at most. A restart of
+  the server signs everybody out. Role and state are read for every request, so taking
+  rights away works at once.
+- **Sign-in limits within five minutes:** 5 failures per address and name, 20 per
+  address, 60 per name. A right password without the code counts as an attempt too.
+- **The secret of the second factor is stored readable in the database**, which only the
+  service user can read. An administrator must be able to sign in while the encryption
+  key is locked. Backups of the database are encrypted.
+- **A code of the second factor works once.**
+- **Deleting a disk** removes its metadata at once and its data in the background.
+
 ## Tests
 
 - **No password login.** The scripts use SSH keys only and never ask for a password.

@@ -73,10 +73,11 @@ fn digest(c: &Connection, keystore: &Keystore) -> Result<String> {
     let mut hash = blake3::Hasher::new();
     hash.update(&keystore.to_json()?);
     for sql in [
-        "SELECT id, name, pw_hash, role, disabled FROM users ORDER BY id",
+        "SELECT id, name, pw_hash, role, disabled, totp_secret FROM users ORDER BY id",
         "SELECT id, user_id, name, token_hash, revoked FROM devices ORDER BY id",
         "SELECT name, config FROM storages ORDER BY name",
         "SELECT id, name, owner, storage, virtual_size, seq FROM disks ORDER BY id",
+        "SELECT id FROM deleted_disks ORDER BY id",
         "SELECT disk, user_id FROM disk_access ORDER BY disk, user_id",
         "SELECT value FROM meta WHERE key = 'settings'",
         "SELECT COUNT(*), COUNT(orphaned_at) FROM chunks",

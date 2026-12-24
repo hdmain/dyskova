@@ -1,15 +1,14 @@
 //! Users, devices and pairing codes.
 
 use anyhow::{Context, Result, bail};
-#[cfg(test)]
-use argon2::password_hash::{PasswordHash, PasswordVerifier};
-use argon2::password_hash::{PasswordHasher, SaltString};
+use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use argon2::{Algorithm, Argon2, Params, Version};
 use dyskova_common::ids::{ChunkHash, Id};
 use dyskova_common::pairing::PairingCode;
 use dyskova_common::{now_secs, random_bytes};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
+use totp_rs::{Builder, Totp};
 
 pub const PAIRING_VALID_SECS: i64 = 15 * 60;
 pub const MIN_PASSWORD: usize = 10;
@@ -55,16 +54,20 @@ pub fn hash_password(password: &str) -> Result<String> {
         .to_string())
 }
 
-#[cfg(test)]
 pub fn verify_password(hash: &str, password: &str) -> bool {
     PasswordHash::new(hash).is_ok_and(|h| hasher().verify_password(password.as_bytes(), &h).is_ok())
 }
 
-pub fn create_user(c: &Connection, name: &str, pw_hash: &str, role: Role) -> Result<Id> {
+pub fn check_user_name(name: &str) -> Result<()> {
     let valid = |c: char| c.is_alphanumeric() || "-_.@".contains(c);
     if name.is_empty() || name.len() > 64 || !name.chars().all(valid) {
         bail!("a user name has 1 to 64 letters, digits or - _ . @");
     }
+    Ok(())
+}
+
+pub fn create_user(c: &Connection, name: &str, pw_hash: &str, role: Role) -> Result<Id> {
+    check_user_name(name)?;
     let id = Id::random();
     c.execute(
         "INSERT INTO users (id, name, pw_hash, role, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -78,6 +81,87 @@ pub fn user_by_name(c: &Connection, name: &str) -> Result<Id> {
     c.query_row("SELECT id FROM users WHERE name = ?1", [name], |r| r.get(0).map(Id))
         .optional()?
         .with_context(|| format!("user {name:?} does not exist"))
+}
+
+pub fn count_users(c: &Connection) -> Result<i64> {
+    Ok(c.query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))?)
+}
+
+/// Everything about a user that signing in needs.
+#[derive(Clone, Debug)]
+pub struct Account {
+    pub id: Id,
+    pub name: String,
+    pub pw_hash: String,
+    pub role: Role,
+    pub disabled: bool,
+    pub totp_secret: Option<Vec<u8>>,
+    pub totp_step: i64,
+}
+
+pub fn account(c: &Connection, id: Id) -> Result<Option<Account>> {
+    Ok(c.prepare_cached(
+        "SELECT name, pw_hash, role, disabled, totp_secret, totp_step FROM users WHERE id = ?1",
+    )?
+    .query_row([id.0], |r| {
+        Ok(Account {
+            id,
+            name: r.get(0)?,
+            pw_hash: r.get(1)?,
+            role: if r.get::<_, String>(2)? == "admin" { Role::Admin } else { Role::User },
+            disabled: r.get(3)?,
+            totp_secret: r.get(4)?,
+            totp_step: r.get(5)?,
+        })
+    })
+    .optional()?)
+}
+
+fn totp(secret: &[u8], user: &str, server: &str) -> Result<Totp> {
+    Builder::new()
+        .with_secret(secret.to_vec())
+        .with_account_name(user.replace(':', " "))
+        .with_issuer(Some(server.replace(':', " ")))
+        .build()
+        .map_err(|e| anyhow::anyhow!("invalid second factor: {e}"))
+}
+
+/// Address that authenticator apps read from a QR code.
+pub fn totp_url(secret: &[u8], user: &str, server: &str) -> Result<String> {
+    Ok(totp(secret, user, server)?.to_url()?)
+}
+
+/// Checks a code of an authenticator app and returns its time step. A step may
+/// be used once, so a code that somebody watched is worthless.
+pub fn check_totp(secret: &[u8], code: &str, last_step: i64) -> Result<Option<i64>> {
+    let code: String = code.chars().filter(|c| !c.is_whitespace()).collect();
+    let step = totp(secret, "user", "server")?.check(&code, now_secs() as u64);
+    Ok(step.map(|s| s as i64).filter(|s| *s > last_step))
+}
+
+/// Fails when no enabled administrator would be left.
+pub fn check_admin_left(c: &Connection) -> Result<()> {
+    let left: i64 =
+        c.query_row("SELECT COUNT(*) FROM users WHERE role = 'admin' AND disabled = 0", [], |r| {
+            r.get(0)
+        })?;
+    if left == 0 {
+        bail!("the last administrator cannot be removed");
+    }
+    Ok(())
+}
+
+pub fn set_password(c: &Connection, id: Id, pw_hash: &str) -> Result<()> {
+    c.execute("UPDATE users SET pw_hash = ?2 WHERE id = ?1", params![id.0, pw_hash])?;
+    Ok(())
+}
+
+pub fn set_totp(c: &Connection, id: Id, secret: Option<&[u8]>, step: i64) -> Result<()> {
+    c.execute(
+        "UPDATE users SET totp_secret = ?2, totp_step = ?3 WHERE id = ?1",
+        params![id.0, secret, step],
+    )?;
+    Ok(())
 }
 
 fn digest(secret: &[u8]) -> [u8; 32] {
@@ -162,6 +246,17 @@ mod tests {
         assert!(!verify_password(&hash, "wrong horse"));
         assert!(!verify_password("garbage", "x"));
         assert!(check_password_rules("short").is_err());
+    }
+
+    #[test]
+    fn a_second_factor_code_works_once() {
+        let secret = random_bytes::<20>();
+        let code = totp(&secret, "ann", "x").unwrap().generate(now_secs() as u64).to_string();
+        let step = check_totp(&secret, &code, 0).unwrap().unwrap();
+        assert!(check_totp(&secret, &code, step).unwrap().is_none(), "replayed");
+        assert!(check_totp(&random_bytes::<20>(), &code, 0).unwrap().is_none());
+        assert!(check_totp(&secret, "", 0).unwrap().is_none());
+        assert!(totp_url(&secret, "ann", "My server").unwrap().starts_with("otpauth://totp/"));
     }
 
     #[test]

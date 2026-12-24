@@ -7,8 +7,8 @@ Work happens in five stages, one commit each. To resume, read this file, then
 | --- | --- | --- |
 | 1 | Server, client, protocol, pairing, FUSE cache, local storage | done, tested in a local Linux distro |
 | 2 | crypt, S3, metadata backup and restore | done, tested in a local Linux distro |
-| 3 | Web panel | in progress |
-| 4 | union, chunker, compress, combine, alias, WebDAV, Google Drive | open |
+| 3 | Web panel | done, tested in a local Linux distro |
+| 4 | union, chunker, compress, combine, alias, WebDAV, Google Drive | in progress |
 | 5 | Windows client, installers | open |
 
 ## Where tests ran
@@ -47,6 +47,20 @@ and recovery key, no plain names or contents at the provider, both encryption me
 installation, devices that bring back changes made after the backup.
 
 Not tested: Amazon S3 itself and other S3 services.
+
+## Stage 3 results
+
+| Command | Result |
+| --- | --- |
+| `scripts/check.sh` | fmt and clippy clean, 60 tests pass (client 12, common 12, server 36) |
+| `tests/e2e/05_web.sh` | 35 checks pass in headless Chromium over HTTPS |
+
+Covered: setup, roles, second factor, sign-in limits, every page with real data, a device
+paired with a code from the panel, dashboard numbers compared with the client, dark mode,
+a narrow window, no script errors. The suite needs `chromium-driver` and
+`python3-selenium`; without them it is skipped and says so.
+
+Not tested: Firefox, Safari and real phones.
 
 ## Commands
 

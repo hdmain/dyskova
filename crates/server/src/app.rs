@@ -11,10 +11,11 @@ use dyskova_common::tls;
 use parking_lot::Mutex;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Weak};
 use tokio::sync::watch;
 
@@ -27,7 +28,22 @@ struct Stores {
     open: HashMap<String, SharedStore>,
 }
 
+/// Traffic with all clients at one moment, for the chart on the dashboard.
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+pub struct Sample {
+    pub at: i64,
+    /// Bytes per second since the sample before.
+    pub received: u64,
+    pub sent: u64,
+}
+
+const SAMPLE_SECS: u64 = 10;
+const SAMPLES: usize = 360;
+
 pub struct App {
+    pub received: AtomicU64,
+    pub sent: AtomicU64,
+    pub samples: Mutex<VecDeque<Sample>>,
     pub config: Config,
     pub db: Arc<Db>,
     pub cert: CertificateDer<'static>,
@@ -119,6 +135,9 @@ impl App {
         let settings = load_settings(&db)?;
         let vault = Vault::load_auto(dir)?.map(Arc::new);
         Ok(Arc::new(Self {
+            received: AtomicU64::default(),
+            sent: AtomicU64::default(),
+            samples: Mutex::default(),
             cert,
             key,
             upload: Limiter::new(settings.upload_limit),
@@ -132,6 +151,25 @@ impl App {
             db,
             config,
         }))
+    }
+
+    /// Records the traffic of the last hour.
+    pub async fn sample_traffic(&self) {
+        let (mut received, mut sent) = (0, 0);
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(SAMPLE_SECS)).await;
+            let (r, s) = (self.received.load(Relaxed), self.sent.load(Relaxed));
+            let mut samples = self.samples.lock();
+            samples.push_back(Sample {
+                at: dyskova_common::now_secs(),
+                received: (r - received) / SAMPLE_SECS,
+                sent: (s - sent) / SAMPLE_SECS,
+            });
+            if samples.len() > SAMPLES {
+                samples.pop_front();
+            }
+            (received, sent) = (r, s);
+        }
     }
 
     pub fn fingerprint(&self) -> [u8; 32] {

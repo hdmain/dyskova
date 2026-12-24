@@ -17,6 +17,10 @@ pub struct Config {
     pub transfer_listen: SocketAddr,
     pub web_listen: SocketAddr,
     pub server_name: String,
+    /// Certificate chain and key (PEM) for the web panel. Without them the
+    /// panel uses the self-signed certificate of the server.
+    pub web_cert: Option<PathBuf>,
+    pub web_key: Option<PathBuf>,
 }
 
 impl Default for Config {
@@ -26,6 +30,8 @@ impl Default for Config {
             transfer_listen: ([0u16; 8], DEFAULT_TRANSFER_PORT).into(),
             web_listen: ([0u16; 8], 8443).into(),
             server_name: "Dyskova".into(),
+            web_cert: None,
+            web_key: None,
         }
     }
 }

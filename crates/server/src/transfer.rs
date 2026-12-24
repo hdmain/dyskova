@@ -13,6 +13,7 @@ use dyskova_common::{CHUNK_SIZE, DATA_PIECE, PROTO_VERSION, now_secs, tls};
 use rusqlite::params;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::Semaphore;
@@ -406,6 +407,7 @@ async fn send_chunk(
     for piece in data[offset..].chunks(DATA_PIECE) {
         app.download.acquire(piece.len()).await;
         tokio::time::timeout(DATA_TIMEOUT, write_data(stream, piece)).await??;
+        app.sent.fetch_add(piece.len() as u64, Relaxed);
     }
     stream.flush().await?;
     Ok(())
@@ -453,6 +455,7 @@ async fn receive_chunk(
         app.upload.acquire(DATA_PIECE.min(len - start)).await;
         let max = DATA_PIECE.min(len - start);
         tokio::time::timeout(DATA_TIMEOUT, read_data(stream, &mut data, max)).await??;
+        app.received.fetch_add((data.len() - start) as u64, Relaxed);
         file.write_all(&data[start..]).await?;
         file.flush().await?;
     }

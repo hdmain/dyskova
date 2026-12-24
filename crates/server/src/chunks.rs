@@ -81,6 +81,15 @@ pub async fn maintenance(app: &App) -> Result<()> {
             }
         }
     }
+    for (disk, storage) in app.db.read(|c| meta::deleted_disks(c, before))? {
+        let store = app.store(&storage)?;
+        for key in store.list(&format!("data/{disk}")).await? {
+            store.delete(&key).await?;
+            removed += 1;
+        }
+        app.db.tx(|c| Ok(c.execute("DELETE FROM deleted_disks WHERE id = ?1", [disk.0])?))?;
+        tracing::info!("the data of a deleted disk was removed");
+    }
     clean_staging(app)?;
     if purged + removed > 0 {
         tracing::info!("maintenance removed {purged} trash entries and {removed} chunks");
