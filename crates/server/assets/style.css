@@ -122,6 +122,7 @@ form { display: grid; gap: 13px; }
 .check { display: flex; align-items: flex-start; gap: 8px; }
 .check input { width: 16px; height: 16px; margin: 2px 0 0; flex: none; }
 .pair { display: grid; grid-template-columns: 1fr 110px; gap: 8px; }
+.pair.even { grid-template-columns: 1fr 1fr; align-items: center; }
 fieldset { display: grid; gap: 13px; align-content: start; margin: 0; padding: 12px 14px 14px; border: 1px solid var(--line); border-radius: 4px; }
 legend { padding: 0 6px; font-weight: 600; }
 .settings { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; }

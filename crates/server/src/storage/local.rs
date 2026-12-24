@@ -152,7 +152,11 @@ impl Store for LocalStore {
                 st.assume_init()
             };
             let unit = st.f_frsize as u64;
-            Ok(Some(Space { total: st.f_blocks * unit, free: st.f_bavail * unit }))
+            Ok(Some(Space {
+                total: st.f_blocks * unit,
+                free: st.f_bavail * unit,
+                device: Some(st.f_fsid),
+            }))
         })
         .await
     }

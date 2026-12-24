@@ -7,13 +7,23 @@ use bytes::Bytes;
 use futures::TryStreamExt;
 use opendal::layers::{RetryLayer, TimeoutLayer};
 use opendal::{ErrorKind, Operator};
+use std::collections::HashSet;
 use std::time::Duration;
 
 pub struct RemoteStore {
     op: Operator,
+    /// Folders known to exist, for providers with real folders. They are created
+    /// one at a time: parallel attempts fail with WebDAV and make two folders of
+    /// the same name at Google Drive.
+    folders: Option<tokio::sync::Mutex<HashSet<String>>>,
 }
 
 impl RemoteStore {
+    /// For providers with real folders.
+    pub fn with_folders(op: Operator) -> Self {
+        Self { folders: Some(Default::default()), ..Self::new(op) }
+    }
+
     pub fn new(op: Operator) -> Self {
         // The retry layer is outermost, so an attempt that timed out is repeated.
         let timeout = TimeoutLayer::new()
@@ -24,7 +34,18 @@ impl RemoteStore {
             .with_max_times(3)
             .with_min_delay(Duration::from_millis(300))
             .with_max_delay(Duration::from_secs(5));
-        Self { op: op.layer(timeout).layer(retry) }
+        Self { op: op.layer(timeout).layer(retry), folders: None }
+    }
+
+    async fn create_folder(&self, key: &str) -> Result<()> {
+        if let (Some(folders), Some((folder, _))) = (&self.folders, key.rsplit_once('/')) {
+            let mut known = folders.lock().await;
+            if !known.contains(folder) {
+                self.op.create_dir(&format!("{folder}/")).await?;
+                known.insert(folder.to_owned());
+            }
+        }
+        Ok(())
     }
 }
 
@@ -53,7 +74,16 @@ pub fn check_endpoint(url: &str) -> Result<()> {
 impl Store for RemoteStore {
     async fn put(&self, key: &str, data: Bytes) -> Result<()> {
         check_key(key)?;
-        self.op.write(key, data).await?;
+        self.create_folder(key).await?;
+        let first = self.op.write(key, data.clone()).await;
+        if let (Err(_), Some(folders)) = (&first, &self.folders) {
+            // Perhaps somebody removed the folder.
+            folders.lock().await.clear();
+            self.create_folder(key).await?;
+            self.op.write(key, data).await?;
+            return Ok(());
+        }
+        first?;
         Ok(())
     }
 

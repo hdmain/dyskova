@@ -8,8 +8,8 @@ Work happens in five stages, one commit each. To resume, read this file, then
 | 1 | Server, client, protocol, pairing, FUSE cache, local storage | done, tested in a local Linux distro |
 | 2 | crypt, S3, metadata backup and restore | done, tested in a local Linux distro |
 | 3 | Web panel | done, tested in a local Linux distro |
-| 4 | union, chunker, compress, combine, alias, WebDAV, Google Drive | in progress |
-| 5 | Windows client, installers | open |
+| 4 | union, chunker, compress, combine, alias, WebDAV, Google Drive | done, tested in a local Linux distro; Google Drive untested |
+| 5 | Windows client, installers | in progress |
 
 ## Where tests ran
 
@@ -61,6 +61,22 @@ a narrow window, no script errors. The suite needs `chromium-driver` and
 `python3-selenium`; without them it is skipped and says so.
 
 Not tested: Firefox, Safari and real phones.
+
+## Stage 4 results
+
+| Command | Result |
+| --- | --- |
+| `scripts/check.sh` | fmt and clippy clean, 65 tests pass (client 12, common 12, server 41) |
+| `tests/e2e/05_web.sh` | 37 checks pass, now also sets up every layer in the panel |
+| `tests/e2e/06_layers.sh` | 34 checks pass |
+
+The WebDAV server is `rclone serve webdav` in a container. Covered: every layer alone and
+on top of crypt, all of them at once, wrong orders, interrupted uploads of split objects,
+loss of a mirror, a full union member, `kill -9` during an outage of WebDAV, deletion of
+all parts, restore from WebDAV.
+
+Not tested: **Google Drive** (needs an account with an OAuth client; only the refusal of
+wrong credentials was seen), Nextcloud and other WebDAV servers.
 
 ## Commands
 

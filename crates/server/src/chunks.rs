@@ -83,9 +83,16 @@ pub async fn maintenance(app: &App) -> Result<()> {
     }
     for (disk, storage) in app.db.read(|c| meta::deleted_disks(c, before))? {
         let store = app.store(&storage)?;
-        for key in store.list(&format!("data/{disk}")).await? {
-            store.delete(&key).await?;
-            removed += 1;
+        // Deleting an object can reveal parts left over from older uploads.
+        for _ in 0..3 {
+            let keys = store.list(&format!("data/{disk}")).await?;
+            if keys.is_empty() {
+                break;
+            }
+            for key in keys {
+                store.delete(&key).await?;
+                removed += 1;
+            }
         }
         app.db.tx(|c| Ok(c.execute("DELETE FROM deleted_disks WHERE id = ?1", [disk.0])?))?;
         tracing::info!("the data of a deleted disk was removed");

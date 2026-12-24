@@ -25,7 +25,7 @@ data-encoding = "2"
 futures.workspace = true
 hex.workspace = true
 hkdf = "0.13"
-opendal = { version = "0.60", features = ["services-s3"] }
+opendal = { version = "0.60", features = ["services-gdrive", "services-s3", "services-webdav"] }
 parking_lot.workspace = true
 postcard.workspace = true
 qrcode = { version = "0.15", default-features = false, features = ["svg"] }

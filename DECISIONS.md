@@ -48,6 +48,26 @@
   readable only by the service user, so the server starts without a person. The
   alternative asks for the password after every start.
 
+## Layers
+
+- **The order chunker, compress, crypt, storage is enforced** whenever a storage is saved.
+  Union, combine and alias only arrange storages and may stand anywhere.
+- **Keys contain the hash of the data**, so the same key always means the same data. Union
+  and chunker rely on this: no copy can be out of date.
+- **Chunker:** parts are written before the main object, which holds their number and a
+  hash. An object with missing parts counts as absent and is uploaded again. Parts have
+  64 KiB to 4 MiB, because no object is larger than a 4 MiB chunk.
+- **Compress** uses Zstandard and keeps the original when that is not larger.
+- **Union:** `mfs` (most free space, the default), `ff` (first with room) and `all`
+  (mirror). A mirror confirms an upload only when every copy exists, so uploads wait while
+  one member is offline. Reading works as long as one copy can be reached.
+- **Combine** puts storages into folders. A disk uses one folder through an alias.
+- **An external storage anywhere below a disk needs encryption above it.** This is checked
+  for the whole tree, so an alias to a local folder next to an external one is refused too.
+- **WebDAV and Google Drive folders are created one at a time.** Parallel creation fails
+  with WebDAV and would make duplicate folders in Google Drive.
+- **Google Drive uses an OAuth client of the user.** Dyskova ships no shared client.
+
 ## Backup and restore
 
 - **Backups go to every provider that holds data of a disk**, by default every 15 minutes

@@ -3,9 +3,15 @@
 //! Every storage has a name. A storage is either a provider, or a layer on top
 //! of another storage.
 
+pub mod chunker;
+pub mod combine;
+pub mod compress;
 pub mod crypt;
+#[cfg(test)]
+mod layer_tests;
 pub mod local;
 pub mod remote;
+pub mod union;
 
 use crate::config::Settings;
 use crate::db;
@@ -15,18 +21,39 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::watch;
+use union::Policy;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Space {
     pub total: u64,
     pub free: u64,
+    /// File system, to count two folders on the same one only once.
+    #[serde(skip)]
+    pub device: Option<u64>,
+}
+
+/// Space of several storages together, or `None` when one of them has no limit.
+fn total_space(spaces: Vec<Option<Space>>) -> Option<Space> {
+    let mut seen = BTreeSet::new();
+    let mut sum = Space::default();
+    for space in spaces {
+        let space = space?;
+        if space.device.is_none_or(|d| seen.insert(d)) {
+            sum.total += space.total;
+            sum.free += space.free;
+        }
+    }
+    Some(sum)
 }
 
 /// A flat object store. Keys are relative paths separated by `/`.
+///
+/// Keys of chunks contain the hash of their data, so a key always stands for the
+/// same data. Layers rely on that: a copy can never be out of date.
 #[async_trait]
 pub trait Store: Send + Sync {
     /// Stores an object. When this returns, the data must be durable.
@@ -39,6 +66,10 @@ pub trait Store: Send + Sync {
     async fn list(&self, prefix: &str) -> Result<Vec<String>>;
     /// Capacity, when the storage can report it.
     async fn space(&self) -> Result<Option<Space>>;
+    /// Prefixes under which objects can be stored.
+    fn folders(&self) -> Vec<String> {
+        vec![String::new()]
+    }
 }
 
 pub type SharedStore = Arc<dyn Store>;
@@ -62,8 +93,46 @@ pub enum StorageConfig {
         #[serde(default)]
         virtual_host: bool,
     },
+    /// A WebDAV server.
+    Webdav {
+        endpoint: String,
+        #[serde(default)]
+        folder: String,
+        username: String,
+        password: String,
+    },
+    /// Google Drive, with an OAuth client of the user.
+    Gdrive {
+        #[serde(default)]
+        folder: String,
+        client_id: String,
+        client_secret: String,
+        refresh_token: String,
+    },
+    /// Splits objects into parts.
+    Chunker { storage: String, part_size: u64 },
+    /// Compresses objects.
+    Compress {
+        storage: String,
+        #[serde(default = "default_level")]
+        level: i32,
+    },
     /// Encrypts everything stored in another storage.
     Crypt { storage: String },
+    /// Several storages as one.
+    Union {
+        storages: Vec<String>,
+        #[serde(default)]
+        policy: Policy,
+    },
+    /// Several storages as folders of one. Used through an alias.
+    Combine { folders: BTreeMap<String, String> },
+    /// A folder of another storage.
+    Alias { storage: String, path: String },
+}
+
+fn default_level() -> i32 {
+    3
 }
 
 impl StorageConfig {
@@ -71,20 +140,45 @@ impl StorageConfig {
         match self {
             Self::Local { .. } => "local",
             Self::S3 { .. } => "s3",
+            Self::Webdav { .. } => "webdav",
+            Self::Gdrive { .. } => "gdrive",
+            Self::Chunker { .. } => "chunker",
+            Self::Compress { .. } => "compress",
             Self::Crypt { .. } => "crypt",
+            Self::Union { .. } => "union",
+            Self::Combine { .. } => "combine",
+            Self::Alias { .. } => "alias",
         }
     }
 
     /// Whether objects leave this server.
     pub fn is_external(&self) -> bool {
-        matches!(self, Self::S3 { .. })
+        matches!(self, Self::S3 { .. } | Self::Webdav { .. } | Self::Gdrive { .. })
+    }
+
+    /// Position of layers whose order matters: chunker, compress, crypt.
+    /// Encrypted data cannot be compressed, and part sizes would leak through.
+    fn rank(&self) -> Option<u8> {
+        match self {
+            Self::Chunker { .. } => Some(0),
+            Self::Compress { .. } => Some(1),
+            Self::Crypt { .. } => Some(2),
+            _ => None,
+        }
     }
 
     /// Names of the storages below this one.
     pub fn below(&self) -> Vec<&str> {
         match self {
-            Self::Crypt { storage } => vec![storage],
-            Self::Local { .. } | Self::S3 { .. } => vec![],
+            Self::Chunker { storage, .. }
+            | Self::Compress { storage, .. }
+            | Self::Crypt { storage }
+            | Self::Alias { storage, .. } => vec![storage],
+            Self::Union { storages, .. } => storages.iter().map(String::as_str).collect(),
+            Self::Combine { folders } => folders.values().map(String::as_str).collect(),
+            Self::Local { .. } | Self::S3 { .. } | Self::Webdav { .. } | Self::Gdrive { .. } => {
+                vec![]
+            }
         }
     }
 
@@ -92,7 +186,9 @@ impl StorageConfig {
     fn secrets(&mut self) -> Vec<&mut String> {
         match self {
             Self::S3 { secret_key, .. } => vec![secret_key],
-            Self::Local { .. } | Self::Crypt { .. } => vec![],
+            Self::Webdav { password, .. } => vec![password],
+            Self::Gdrive { client_secret, refresh_token, .. } => vec![client_secret, refresh_token],
+            _ => vec![],
         }
     }
 
@@ -122,20 +218,74 @@ impl StorageConfig {
             (Self::S3 { bucket: a, prefix: pa, .. }, Self::S3 { bucket: b, prefix: pb, .. }) => {
                 a == b && pa.trim_matches('/') == pb.trim_matches('/')
             }
+            (Self::Webdav { folder: a, .. }, Self::Webdav { folder: b, .. })
+            | (Self::Gdrive { folder: a, .. }, Self::Gdrive { folder: b, .. }) => {
+                a.trim_matches('/') == b.trim_matches('/')
+            }
             _ => false,
         }
     }
 
     fn check(&self) -> Result<()> {
-        if let Self::S3 { endpoint, bucket, access_key, secret_key, .. } = self {
-            remote::check_endpoint(endpoint)?;
-            if bucket.is_empty() || access_key.is_empty() || secret_key.is_empty() {
-                bail!("bucket, access_key and secret_key are required");
+        match self {
+            Self::S3 { endpoint, bucket, access_key, secret_key, .. } => {
+                remote::check_endpoint(endpoint)?;
+                if bucket.is_empty() || access_key.is_empty() || secret_key.is_empty() {
+                    bail!("bucket, access_key and secret_key are required");
+                }
             }
+            Self::Webdav { endpoint, username, password, .. } => {
+                remote::check_endpoint(endpoint)?;
+                if username.is_empty() || password.is_empty() {
+                    bail!("username and password are required");
+                }
+            }
+            Self::Gdrive { client_id, client_secret, refresh_token, .. } => {
+                if client_id.is_empty() || client_secret.is_empty() || refresh_token.is_empty() {
+                    bail!("client_id, client_secret and refresh_token are required");
+                }
+            }
+            Self::Chunker { part_size, .. } => {
+                if !PART_SIZES.contains(part_size) {
+                    bail!("the part size must be between 64 KiB and 4 MiB");
+                }
+            }
+            Self::Compress { level, .. } => {
+                if !(1..=19).contains(level) {
+                    bail!("the compression level must be between 1 and 19");
+                }
+            }
+            Self::Union { storages, .. } => {
+                let different: BTreeSet<_> = storages.iter().collect();
+                if storages.len() < 2 || different.len() != storages.len() {
+                    bail!("a union needs at least two different storages");
+                }
+            }
+            Self::Combine { folders } => {
+                if folders.is_empty() {
+                    bail!("a combined storage needs at least one folder");
+                }
+                for folder in folders.keys() {
+                    check_key(folder)?;
+                    if folder.contains(['/', '~']) {
+                        bail!("a folder of a combined storage has no '/' or '~' in its name");
+                    }
+                }
+            }
+            Self::Alias { path, .. } => {
+                check_key(path)?;
+                if path.contains('~') {
+                    bail!("the path of an alias has no '~'");
+                }
+            }
+            Self::Local { .. } | Self::Crypt { .. } => {}
         }
         Ok(())
     }
 }
+
+/// Chunks have 4 MiB, larger parts would never be used.
+const PART_SIZES: std::ops::RangeInclusive<u64> = (64 << 10)..=(4 << 20);
 
 /// Rejects keys that could leave the storage folder.
 pub fn check_key(key: &str) -> Result<()> {
@@ -211,8 +361,9 @@ pub fn save(
         )
         .context("a storage with this name already exists")?;
     }
-    // Finds loops and missing storages.
-    providers(c, vault, name)?;
+    for (other, _) in names(c)? {
+        check_layers(c, vault, &other)?;
+    }
     for disk_storage in used_by_disks(c)? {
         check_for_disk(c, vault, &disk_storage)?;
     }
@@ -285,8 +436,38 @@ pub fn providers(
     Ok(out)
 }
 
+/// Finds missing storages, loops and layers in the wrong order.
+fn check_layers(c: &Connection, vault: Option<&Vault>, name: &str) -> Result<()> {
+    let mut configs: Vec<StorageConfig> = Vec::new();
+    walk(c, vault, &mut vec![name.to_owned()], &mut |path, config| {
+        configs.truncate(path.len() - 1);
+        let above = configs.iter().rev().find_map(StorageConfig::rank);
+        if let (Some(above), Some(own)) = (above, config.rank())
+            && above >= own
+        {
+            bail!("wrong order of layers; it must be chunker, compress, crypt, storage");
+        }
+        if let (Some(above), StorageConfig::Combine { folders }) = (configs.last(), config) {
+            let known = match above {
+                StorageConfig::Alias { path, .. } => {
+                    folders.contains_key(path.split('/').next().unwrap_or_default())
+                }
+                _ => false,
+            };
+            if !known {
+                bail!("a combined storage is used through an alias for one of its folders");
+            }
+        }
+        configs.push(config.clone());
+        Ok(())
+    })
+}
+
 /// Contents and names must be encrypted before they reach an external provider.
 pub fn check_for_disk(c: &Connection, vault: Option<&Vault>, name: &str) -> Result<()> {
+    if matches!(load(c, vault, name)?, StorageConfig::Combine { .. }) {
+        bail!("a combined storage is used through an alias for one of its folders");
+    }
     walk(c, vault, &mut vec![name.to_owned()], &mut |path, config| {
         if !config.is_external() {
             return Ok(());
@@ -336,6 +517,44 @@ pub fn build(config: &StorageConfig, cx: &BuildContext<'_>) -> Result<SharedStor
             }
             Arc::new(remote::RemoteStore::new(opendal::Operator::new(s3)?))
         }
+        StorageConfig::Webdav { endpoint, folder, username, password } => {
+            let webdav = opendal::services::Webdav::default()
+                .endpoint(endpoint)
+                .root(folder)
+                .username(username)
+                .password(password)
+                // Many servers refuse to list a whole tree at once.
+                .disable_depth_infinity(true)
+                .disable_create_dir(true);
+            Arc::new(remote::RemoteStore::with_folders(opendal::Operator::new(webdav)?))
+        }
+        StorageConfig::Gdrive { folder, client_id, client_secret, refresh_token } => {
+            let gdrive = opendal::services::Gdrive::default()
+                .root(folder)
+                .client_id(client_id)
+                .client_secret(client_secret)
+                .refresh_token(refresh_token);
+            Arc::new(remote::RemoteStore::with_folders(opendal::Operator::new(gdrive)?))
+        }
+        StorageConfig::Chunker { storage, part_size } => Arc::new(chunker::ChunkerStore {
+            inner: (cx.open)(storage)?,
+            part_size: *part_size as usize,
+        }),
+        StorageConfig::Compress { storage, level } => {
+            Arc::new(compress::CompressStore { inner: (cx.open)(storage)?, level: *level })
+        }
+        StorageConfig::Union { storages, policy } => {
+            let members = storages.iter().map(|s| (cx.open)(s)).collect::<Result<_>>()?;
+            Arc::new(union::UnionStore::new(members, *policy))
+        }
+        StorageConfig::Combine { folders } => {
+            let open = |(folder, s): (&String, &String)| Ok((folder.clone(), (cx.open)(s)?));
+            let folders = folders.iter().map(open).collect::<Result<_>>()?;
+            Arc::new(combine::CombineStore { folders })
+        }
+        StorageConfig::Alias { storage, path } => {
+            Arc::new(combine::AliasStore { inner: (cx.open)(storage)?, path: path.clone() })
+        }
         StorageConfig::Crypt { storage } => Arc::new(crypt::CryptStore {
             inner: (cx.open)(storage)?,
             vault: cx.vault.clone().context("the server is locked")?,
@@ -346,13 +565,15 @@ pub fn build(config: &StorageConfig, cx: &BuildContext<'_>) -> Result<SharedStor
 
 /// Writes, reads and deletes a small object to prove that a storage works.
 pub async fn probe(store: &dyn Store) -> Result<()> {
-    let key = format!("probe/{}", dyskova_common::ids::Id::random());
-    let data = Bytes::copy_from_slice(&dyskova_common::random_bytes::<64>());
-    store.put(&key, data.clone()).await.context("writing a test object failed")?;
-    let back = store.get(&key).await.context("reading a test object failed")?;
-    store.delete(&key).await.context("deleting a test object failed")?;
-    if back.as_ref() != Some(&data) {
-        bail!("the storage returned different data than was written");
+    for folder in store.folders() {
+        let key = format!("{folder}probe/{}", dyskova_common::ids::Id::random());
+        let data = Bytes::copy_from_slice(&dyskova_common::random_bytes::<64>());
+        store.put(&key, data.clone()).await.context("writing a test object failed")?;
+        let back = store.get(&key).await.context("reading a test object failed")?;
+        store.delete(&key).await.context("deleting a test object failed")?;
+        if back.as_ref() != Some(&data) {
+            bail!("the storage returned different data than was written");
+        }
     }
     Ok(())
 }

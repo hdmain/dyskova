@@ -143,6 +143,13 @@ function makeInput(f) {
       whole: h('div', { className: 'field' }, h('span', {}, f.label), boxes.map(([, label, box]) => h('label', { className: 'check' }, box, label)), f.hint && h('small', {}, f.hint)),
     };
   }
+  if (f.type === 'folders') {
+    const boxes = f.options.map(([value]) => [value, h('input', { type: 'text', name: `${f.name}-${value}`, value: Object.keys(f.value).find((k) => f.value[k] === value) || '', 'aria-label': `Folder for ${value}` })]);
+    return {
+      read: () => { const m = Object.fromEntries(boxes.filter((b) => b[1].value.trim()).map((b) => [b[1].value.trim(), b[0]])); return Object.keys(m).length ? m : null; },
+      whole: h('div', { className: 'field' }, h('span', {}, f.label), boxes.map(([value, box]) => h('label', { className: 'pair even' }, h('span', {}, value), box)), h('small', {}, f.hint)),
+    };
+  }
   if (f.type === 'select') {
     const node = h('select', { name: f.name }, f.options.map(([value, label]) => h('option', { value }, label)));
     if (f.value != null) node.value = f.value;
@@ -415,8 +422,28 @@ const KINDS = {
     { name: 'access_key', label: 'Access key', required: true },
     { name: 'secret_key', label: 'Secret key', type: 'password', secret: true },
     { name: 'virtual_host', label: 'Bucket name is part of the host name', type: 'check' }] },
-  crypt: { title: 'Encryption', layer: true, fields: (below) => [{ name: 'storage', label: 'Encrypts', type: 'select', options: below, required: true }] },
+  webdav: { title: 'WebDAV', external: true, fields: () => [
+    { name: 'endpoint', label: 'Address', required: true, placeholder: 'https://cloud.example.com/remote.php/dav/files/me' },
+    { name: 'folder', label: 'Folder on the server' },
+    { name: 'username', label: 'User name', required: true },
+    { name: 'password', label: 'Password', type: 'password', secret: true, hint: 'Use an app password if the provider offers one.' }] },
+  gdrive: { title: 'Google Drive', external: true, fields: () => [
+    { name: 'folder', label: 'Folder in the drive', value: 'dyskova' },
+    { name: 'client_id', label: 'Client ID', required: true, hint: 'From your own OAuth client in the Google Cloud console.' },
+    { name: 'client_secret', label: 'Client secret', type: 'password', secret: true },
+    { name: 'refresh_token', label: 'Refresh token', type: 'password', secret: true, hint: 'The README explains how to get one.' }] },
+  crypt: { title: 'Encryption', layer: true, fields: (below) => [on('Encrypts', below)] },
+  compress: { title: 'Compression', layer: true, fields: (below) => [on('Compresses', below), { name: 'level', label: 'Level', type: 'number', min: 1, max: 19, value: 3, hint: '1 is fast, 19 is small. Goes above encryption.' }] },
+  chunker: { title: 'Split into parts', layer: true, fields: (below) => [on('Stores the parts in', below), { name: 'part_size', label: 'Largest part', type: 'size', value: 2 ** 20, hint: '64 KiB to 4 MiB. Goes above compression and encryption.' }] },
+  union: { title: 'Union', layer: true, fields: (below) => [
+    { name: 'storages', label: 'Storages', type: 'checks', options: below, value: [], required: true },
+    { name: 'policy', label: 'New data goes to', type: 'select', options: POLICIES }] },
+  combine: { title: 'Combined folders', layer: true, fields: (below) => [
+    { name: 'folders', label: 'Folder for each storage', type: 'folders', options: below, value: {}, required: true, hint: 'Leave the folder empty to leave a storage out. Disks use one folder through an alias.' }] },
+  alias: { title: 'Alias for a folder', layer: true, fields: (below) => [on('Storage', below), { name: 'path', label: 'Folder in it', required: true, placeholder: 'photos/disk' }] },
 };
+const POLICIES = [['mfs', 'The storage with the most free space'], ['ff', 'The first one with room, in the order of their names'], ['all', 'All of them, as a mirror']];
+function on(label, below) { return { name: 'storage', label, type: 'select', options: below, required: true }; }
 
 function storageFields(kind, stores, config) {
   const below = stores.map((x) => [x.name, x.name]);
@@ -427,7 +454,10 @@ function storageFields(kind, stores, config) {
 function describe(x) {
   const c = x.config;
   if (!c) return '–';
-  return { local: () => c.path, s3: () => `${c.endpoint} / ${c.bucket}${c.prefix ? ` / ${c.prefix}` : ''}`, crypt: () => `on ${c.storage}` }[x.kind]();
+  return { local: () => c.path, s3: () => `${c.endpoint} / ${c.bucket}${c.prefix ? ` / ${c.prefix}` : ''}`, webdav: () => `${c.endpoint}${c.folder ? ` / ${c.folder}` : ''}`, gdrive: () => `Google Drive / ${c.folder}`,
+    crypt: () => `on ${c.storage}`, compress: () => `on ${c.storage}, level ${c.level}`, chunker: () => `on ${c.storage}, ${bytes(c.part_size)}`, alias: () => `${c.storage} / ${c.path}`,
+    union: () => `${c.storages.join(' + ')} (${{ mfs: 'most free space', ff: 'first with room', all: 'mirror' }[c.policy]})`,
+    combine: () => Object.entries(c.folders).map(([f, n]) => `${f} = ${n}`).join(', ') }[x.kind]();
 }
 
 async function storagesPage(main) {
