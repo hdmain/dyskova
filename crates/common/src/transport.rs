@@ -93,11 +93,55 @@ fn quic_transport() -> Result<Arc<quinn::TransportConfig>> {
     Ok(Arc::new(t))
 }
 
-pub fn quic_server_config(tls: rustls::ServerConfig) -> Result<quinn::ServerConfig> {
+fn quic_server_config(tls: rustls::ServerConfig) -> Result<quinn::ServerConfig> {
     let crypto = QuicServerConfig::with_initial(Arc::new(tls), tls::quic_initial_suite()?)?;
     let mut config = quinn::ServerConfig::with_crypto(Arc::new(crypto));
     config.transport_config(quic_transport()?);
     Ok(config)
+}
+
+/// Authenticates the resets that a restarted server sends for connections it no
+/// longer knows. Clients then reconnect at once instead of waiting for a timeout.
+struct ResetKey([u8; 32]);
+
+impl quinn::crypto::HmacKey for ResetKey {
+    fn sign(&self, data: &[u8], signature_out: &mut [u8]) {
+        signature_out.copy_from_slice(blake3::keyed_hash(&self.0, data).as_bytes());
+    }
+
+    fn signature_len(&self) -> usize {
+        32
+    }
+
+    fn verify(&self, data: &[u8], signature: &[u8]) -> Result<(), quinn::crypto::CryptoError> {
+        // Comparing BLAKE3 hashes takes constant time.
+        let signature: [u8; 32] = signature.try_into().map_err(|_| quinn::crypto::CryptoError)?;
+        if blake3::keyed_hash(&self.0, data) == signature {
+            Ok(())
+        } else {
+            Err(quinn::crypto::CryptoError)
+        }
+    }
+}
+
+/// Listens for QUIC. `secret` must stay the same over restarts.
+pub fn quic_listen(
+    addr: SocketAddr,
+    tls: rustls::ServerConfig,
+    secret: &[u8],
+) -> Result<quinn::Endpoint> {
+    let reset = blake3::derive_key("dyskova 2026 quic stateless reset", secret);
+    let id = blake3::derive_key("dyskova 2026 quic connection ids", secret);
+    let mut id_key = [0; 8];
+    id_key.copy_from_slice(&id[..8]);
+    let mut config = quinn::EndpointConfig::new(Arc::new(ResetKey(reset)));
+    config.cid_generator(move || {
+        let id_key = u64::from_le_bytes(id_key);
+        Box::new(quinn_proto::HashedConnectionIdGenerator::from_key(id_key))
+    });
+    let socket = std::net::UdpSocket::bind(addr)?;
+    let runtime = Arc::new(quinn::TokioRuntime);
+    Ok(quinn::Endpoint::new(config, Some(quic_server_config(tls)?), socket, runtime)?)
 }
 
 pub struct QuicConnector {

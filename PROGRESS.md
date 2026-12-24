@@ -6,8 +6,8 @@ Work happens in five stages, one commit each. To resume, read this file, then
 | Stage | Content | State |
 | --- | --- | --- |
 | 1 | Server, client, protocol, pairing, FUSE cache, local storage | done, tested in a local Linux distro |
-| 2 | crypt, S3, metadata backup and restore | in progress |
-| 3 | Web panel | open |
+| 2 | crypt, S3, metadata backup and restore | done, tested in a local Linux distro |
+| 3 | Web panel | in progress |
 | 4 | union, chunker, compress, combine, alias, WebDAV, Google Drive | open |
 | 5 | Windows client, installers | open |
 
@@ -31,6 +31,22 @@ Covered: 500 GiB disk with a 48 MiB cache and about 200 MiB of data, reading the
 middle of a large file, checksums before and after eviction, conflicts, `kill -9`,
 offline use, trash, pins, used and revoked pairing codes, cipher selection, refusal
 of TLS 1.2, bandwidth limits.
+
+## Stage 2 results
+
+| Command | Result |
+| --- | --- |
+| `scripts/check.sh` | fmt and clippy clean, 50 tests pass (client 12, common 12, server 26) |
+| `tests/e2e/03_crypt.sh` | 27 checks pass |
+| `tests/e2e/04_restore.sh` | 27 checks pass |
+
+The S3 server is VersityGW in a container. Covered: wrong credentials, wrong password
+and recovery key, no plain names or contents at the provider, both encryption methods,
+`kill -9` of server and client during an upload, storage outage with a full cache
+(ENOSPC, nothing lost), manual unlock, automatic backups, restore onto a clean
+installation, devices that bring back changes made after the backup.
+
+Not tested: Amazon S3 itself and other S3 services.
 
 ## Commands
 

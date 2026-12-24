@@ -206,7 +206,7 @@ pub(crate) fn quic_initial_suite() -> Result<rustls::quic::Suite> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::transport::{connector, quic_server_config};
+    use crate::transport::{connector, quic_listen};
     use CipherSuite::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -220,8 +220,7 @@ mod tests {
         let (cert, key) = cert();
         let pin = if right_pin { fingerprint(&cert) } else { [0; 32] };
         let tls = server_config(cert, key, server, TransportKind::Quic)?;
-        let endpoint =
-            quinn::Endpoint::server(quic_server_config(tls)?, ([127, 0, 0, 1], 0).into())?;
+        let endpoint = quic_listen(([127, 0, 0, 1], 0).into(), tls, b"secret")?;
         let addr = endpoint.local_addr()?;
         tokio::spawn(async move {
             while let Some(incoming) = endpoint.accept().await {
@@ -250,6 +249,57 @@ mod tests {
         assert!(quic(&[Aes256Gcm], &[ChaCha20Poly1305], true).await.is_err());
         assert!(quic(&[Aes128Gcm], &[ChaCha20Poly1305], true).await.is_err());
         assert!(quic(&[ChaCha20Poly1305], &[Aes128Gcm], true).await.is_err());
+    }
+
+    /// A server that restarted after a crash tells its old clients at once. The
+    /// client talks to a relay that switches from one server to the other.
+    #[tokio::test]
+    async fn clients_notice_a_restarted_server() {
+        use tokio::net::UdpSocket;
+        let (cert, key) = cert();
+        let pin = fingerprint(&cert);
+        let tls = server_config(cert, key, &CipherSuite::ALL, TransportKind::Quic).unwrap();
+        let listen = || quic_listen(([127, 0, 0, 1], 0).into(), tls.clone(), b"secret").unwrap();
+        let (first, second) = (listen(), listen());
+        let target = tokio::sync::watch::Sender::new(first.local_addr().unwrap());
+        let front = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr = front.local_addr().unwrap();
+        let current = target.subscribe();
+        tokio::spawn(async move {
+            let back = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let (mut a, mut b) = ([0; 65536], [0; 65536]);
+            let mut client = None;
+            loop {
+                tokio::select! {
+                    Ok((n, from)) = front.recv_from(&mut a) => {
+                        client = Some(from);
+                        let to = *current.borrow();
+                        let _ = back.send_to(&a[..n], to).await;
+                    }
+                    Ok((n, from)) = back.recv_from(&mut b) => {
+                        if from == *current.borrow() && let Some(to) = client {
+                            let _ = front.send_to(&b[..n], to).await;
+                        }
+                    }
+                }
+            }
+        });
+        tokio::spawn(async move {
+            let conn = first.accept().await.unwrap().await.unwrap();
+            let (mut send, mut recv) = conn.accept_bi().await.unwrap();
+            send.write_all(&[recv.read_u8().await.unwrap()]).await.unwrap();
+            conn.closed().await;
+        });
+        let (client, _) = client_config(&pin, &CipherSuite::ALL, TransportKind::Quic).unwrap();
+        let mut stream =
+            connector(TransportKind::Quic, addr, client).unwrap().open().await.unwrap();
+        stream.write_all(&[7]).await.unwrap();
+        assert_eq!(stream.read_u8().await.unwrap(), 7);
+
+        target.send_replace(second.local_addr().unwrap());
+        let start = std::time::Instant::now();
+        assert!(stream.read_u8().await.is_err());
+        assert!(start.elapsed().as_secs() < 8, "took {:?}", start.elapsed());
     }
 
     #[tokio::test]

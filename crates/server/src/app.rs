@@ -2,8 +2,9 @@
 
 use crate::config::{Config, Settings};
 use crate::db::{self, Db};
-use crate::storage::{self, SharedStore};
-use anyhow::{Context, Result};
+use crate::storage::{self, BuildContext, SharedStore};
+use crate::vault::{Keystore, Secret, Vault};
+use anyhow::{Context, Result, bail};
 use dyskova_common::ids::{ChunkHash, Id};
 use dyskova_common::ratelimit::Limiter;
 use dyskova_common::tls;
@@ -19,6 +20,13 @@ use tokio::sync::watch;
 
 type ChunkLocks = HashMap<(Id, ChunkHash), Weak<tokio::sync::Mutex<()>>>;
 
+/// Open storages, valid for one version of the configuration.
+#[derive(Default)]
+struct Stores {
+    version: u64,
+    open: HashMap<String, SharedStore>,
+}
+
 pub struct App {
     pub config: Config,
     pub db: Arc<Db>,
@@ -28,7 +36,10 @@ pub struct App {
     /// Incoming and outgoing limits, seen from the clients.
     pub upload: Limiter,
     pub download: Limiter,
-    stores: Mutex<HashMap<String, SharedStore>>,
+    vault: Mutex<Option<Arc<Vault>>>,
+    stores: Mutex<Stores>,
+    /// Only one metadata backup runs at a time.
+    pub backup_lock: tokio::sync::Mutex<()>,
     seqs: Mutex<HashMap<Id, watch::Sender<u64>>>,
     locks: Mutex<ChunkLocks>,
 }
@@ -106,13 +117,16 @@ impl App {
         })?;
         let (cert, key) = load_or_create_cert(dir)?;
         let settings = load_settings(&db)?;
+        let vault = Vault::load_auto(dir)?.map(Arc::new);
         Ok(Arc::new(Self {
             cert,
             key,
             upload: Limiter::new(settings.upload_limit),
             download: Limiter::new(settings.download_limit),
             settings: watch::Sender::new(Arc::new(settings)),
+            vault: Mutex::new(vault),
             stores: Mutex::default(),
+            backup_lock: tokio::sync::Mutex::default(),
             seqs: Mutex::default(),
             locks: Mutex::default(),
             db,
@@ -147,6 +161,61 @@ impl App {
         self.reload_settings()
     }
 
+    pub fn has_keystore(&self) -> bool {
+        Keystore::path(&self.config.data_dir).exists()
+    }
+
+    pub fn is_locked(&self) -> bool {
+        self.has_keystore() && !matches!(self.vault_opt(), Ok(Some(_)))
+    }
+
+    /// The master key, if it is unlocked. Notices a key that the command line
+    /// tool has just created.
+    pub fn vault_opt(&self) -> Result<Option<Arc<Vault>>> {
+        let mut vault = self.vault.lock();
+        if vault.is_none() {
+            *vault = Vault::load_auto(&self.config.data_dir)?.map(Arc::new);
+        }
+        Ok(vault.clone())
+    }
+
+    /// The master key, or an explanation why it is not available.
+    pub fn vault(&self) -> Result<Arc<Vault>> {
+        if let Some(vault) = self.vault_opt()? {
+            return Ok(vault);
+        }
+        if self.has_keystore() {
+            bail!("the server is locked; enter the encryption password first");
+        }
+        bail!("encryption is not set up yet (dyskova-server keys init)")
+    }
+
+    pub fn unlock(&self, secret: &Secret) -> Result<()> {
+        let store = Keystore::load(&self.config.data_dir)?.context("encryption is not set up")?;
+        let vault = store.unlock(secret)?;
+        self.set_vault(vault);
+        tracing::info!("the encryption key was unlocked");
+        Ok(())
+    }
+
+    pub fn set_vault(&self, vault: Vault) {
+        *self.vault.lock() = Some(Arc::new(vault));
+        self.stores.lock().open.clear();
+    }
+
+    /// Waits for `secs` seconds, a value that may change while waiting.
+    pub async fn pause(&self, secs: impl Fn(&Settings) -> u64) {
+        let start = tokio::time::Instant::now();
+        let mut settings = self.watch_settings();
+        loop {
+            let until = start + std::time::Duration::from_secs(secs(&settings.borrow_and_update()));
+            tokio::select! {
+                () = tokio::time::sleep_until(until) => return,
+                _ = settings.changed() => {}
+            }
+        }
+    }
+
     /// Picks up settings changed by the command line tool.
     pub fn reload_settings(&self) -> Result<()> {
         let new = load_settings(&self.db)?;
@@ -172,13 +241,41 @@ impl App {
     }
 
     pub fn store(&self, name: &str) -> Result<SharedStore> {
-        if let Some(store) = self.stores.lock().get(name) {
-            return Ok(store.clone());
+        let version = self.db.read(|c| db::get_meta(c, "storages_version"))?;
+        let version = version.map_or(0, |v| db::counter(&v));
+        {
+            let mut stores = self.stores.lock();
+            if stores.version != version {
+                stores.open.clear();
+                stores.version = version;
+            } else if let Some(store) = stores.open.get(name) {
+                return Ok(store.clone());
+            }
         }
-        let config = self.db.read(|c| storage::load(c, name))?;
-        let store = storage::build(&config)?;
-        self.stores.lock().insert(name.to_owned(), store.clone());
+        let vault = self.vault_opt()?;
+        let config = self.db.read(|c| {
+            // Finds loops before following the references.
+            storage::providers(c, vault.as_deref(), name)?;
+            storage::load(c, vault.as_deref(), name)
+        })?;
+        let open = |below: &str| self.store(below);
+        let context = BuildContext { vault, settings: self.settings.subscribe(), open: &open };
+        let store = storage::build(&config, &context)?;
+        let mut stores = self.stores.lock();
+        if stores.version == version {
+            stores.open.insert(name.to_owned(), store.clone());
+        }
         Ok(store)
+    }
+
+    /// Builds a storage that is not saved yet, to try it out.
+    pub fn build_store(&self, config: &storage::StorageConfig) -> Result<SharedStore> {
+        let open = |below: &str| self.store(below);
+        let vault = self.vault_opt()?;
+        storage::build(
+            config,
+            &BuildContext { vault, settings: self.settings.subscribe(), open: &open },
+        )
     }
 
     /// Wakes clients waiting for changes on this disk.

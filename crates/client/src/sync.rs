@@ -219,6 +219,16 @@ async fn capture(engine: &Engine, op: &QueuedOp) -> FsResult<Option<Captured>> {
 /// Sends the next operations in order. Returns false when there is nothing to
 /// send right now.
 async fn push_batch(engine: &Arc<Engine>, captured: &mut Option<Captured>) -> Result<bool> {
+    if engine.store.lock().first_ops(1)?.is_empty() {
+        return Ok(false);
+    }
+    // After a restore the queue must be compared with the server first. The
+    // epoch is read before the queue, so a batch never mixes both states.
+    if restored(engine).await?.is_some() {
+        return Ok(false);
+    }
+    let epoch = engine.store.lock().state("epoch")?;
+    let epoch = epoch.as_deref().and_then(Id::from_slice).context("the epoch is unknown")?;
     let queue = engine.store.lock().first_ops(BATCH)?;
     let mut batch = Vec::new();
     for op in queue {
@@ -274,7 +284,7 @@ async fn push_batch(engine: &Arc<Engine>, captured: &mut Option<Captured>) -> Re
     }
     let ops =
         batch.iter().map(|(q, op)| NumberedOp { op_id: q.op_id as u64, op: op.clone() }).collect();
-    let results = engine.remote.push(engine.disk, ops).await?;
+    let results = engine.remote.push(engine.disk, epoch, ops).await?;
     if results.is_empty() || results.len() > batch.len() {
         bail!("the server sent an invalid number of results");
     }
@@ -511,21 +521,31 @@ async fn pull_loop(engine: Arc<Engine>) {
     }
 }
 
-async fn pull(engine: &Arc<Engine>) -> Result<()> {
-    let since = engine.store.lock().state_u64("cursor")?;
-    // The first request after a start only checks the connection.
-    let (nodes, next, _) = engine.remote.changes(engine.disk, since, LONG_POLL).await?;
-    if let Some(epoch) = engine.remote.epoch() {
-        let known = engine.store.lock().state("epoch")?;
-        match known.as_deref().and_then(Id::from_slice) {
-            Some(old) if old != epoch => {
-                tracing::warn!("the server was restored from a backup, comparing all files");
-                return resync(engine, epoch).await;
-            }
-            Some(_) => {}
-            None => engine.store.lock().set_state("epoch", &epoch.0)?,
+/// Returns the new epoch when the server was restored from a backup and this
+/// disk was not compared with it yet.
+async fn restored(engine: &Engine) -> Result<Option<Id>> {
+    if engine.remote.epoch().is_none() {
+        // Nothing was asked since the start, so connect first.
+        engine.remote.disks().await?;
+    }
+    let epoch = engine.remote.epoch().context("the server did not send its epoch")?;
+    let store = engine.store.lock();
+    match store.state("epoch")?.as_deref().and_then(Id::from_slice) {
+        Some(known) => Ok((known != epoch).then_some(epoch)),
+        None => {
+            store.set_state("epoch", &epoch.0)?;
+            Ok(None)
         }
     }
+}
+
+async fn pull(engine: &Arc<Engine>) -> Result<()> {
+    if let Some(epoch) = restored(engine).await? {
+        tracing::warn!("the server was restored from a backup, comparing all files");
+        return resync(engine, epoch).await;
+    }
+    let since = engine.store.lock().state_u64("cursor")?;
+    let (nodes, next, _) = engine.remote.changes(engine.disk, since, LONG_POLL).await?;
     if nodes.is_empty() && next == since {
         return Ok(());
     }

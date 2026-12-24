@@ -17,6 +17,7 @@ hex.workspace = true
 parking_lot.workspace = true
 postcard.workspace = true
 quinn.workspace = true
+quinn-proto.workspace = true
 rustls.workspace = true
 rustls-pki-types.workspace = true
 serde.workspace = true

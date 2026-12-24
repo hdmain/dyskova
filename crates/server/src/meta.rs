@@ -598,8 +598,8 @@ pub fn trash_empty(c: &Connection, disk: Id, only: Option<Id>) -> Result<usize> 
     Ok(ids.len())
 }
 
-/// Marks unused chunks and returns those unused for longer than `grace_secs`.
-pub fn collect_garbage(c: &Connection, grace_secs: u64) -> Result<Vec<(Id, ChunkHash)>> {
+/// Marks unused chunks and returns those that were already unused at `before`.
+pub fn collect_garbage(c: &Connection, before: i64) -> Result<Vec<(Id, ChunkHash)>> {
     const UNUSED: &str = "NOT EXISTS (SELECT 1 FROM node_chunks n
              WHERE n.disk = chunks.disk AND n.hash = chunks.hash)
          AND NOT EXISTS (SELECT 1 FROM leases l JOIN devices d ON d.id = l.device
@@ -615,9 +615,7 @@ pub fn collect_garbage(c: &Connection, grace_secs: u64) -> Result<Vec<(Id, Chunk
         [now_secs()],
     )?;
     let mut stmt = c.prepare_cached("SELECT disk, hash FROM chunks WHERE orphaned_at <= ?1")?;
-    let rows = stmt.query_map([now_secs() - grace_secs as i64], |r| {
-        Ok((blob_id(r, 0)?, ChunkHash(r.get(1)?)))
-    })?;
+    let rows = stmt.query_map([before], |r| Ok((blob_id(r, 0)?, ChunkHash(r.get(1)?))))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 

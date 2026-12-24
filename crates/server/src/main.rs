@@ -5,14 +5,17 @@ compile_error!("dyskova-server supports Linux only");
 
 mod app;
 mod auth;
+mod backup;
 mod chunks;
 mod config;
+mod control;
 mod db;
 mod meta;
 mod storage;
 #[cfg(test)]
 mod tests;
 mod transfer;
+mod vault;
 
 use anyhow::{Context, Result, bail};
 use app::App;
@@ -22,7 +25,9 @@ use config::Config;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
+use storage::StorageConfig;
 use tokio_util::sync::CancellationToken;
+use vault::{Keystore, Secret, Vault};
 
 #[derive(Parser)]
 #[command(name = "dyskova-server", version, about = "Dyskova storage server")]
@@ -47,12 +52,67 @@ enum Command {
     /// Manage virtual disks
     #[command(subcommand)]
     Disk(DiskCommand),
+    /// Manage the encryption key
+    #[command(subcommand)]
+    Keys(KeysCommand),
+    /// Back up the metadata to the storages of the disks, or list the copies
+    Backup {
+        /// Show the copies in this storage instead of making one
+        #[arg(long)]
+        list: Option<String>,
+    },
+    /// Restore the metadata onto a clean installation
+    Restore {
+        /// JSON file that describes the storage with the backup
+        #[arg(long)]
+        storage: PathBuf,
+        /// Ask for the recovery key instead of the encryption password
+        #[arg(long)]
+        recovery_key: bool,
+        /// Copy to restore instead of the newest one
+        #[arg(long)]
+        id: Option<String>,
+        /// Only show the available copies
+        #[arg(long)]
+        list: bool,
+        /// Do not store the key for automatic start
+        #[arg(long)]
+        manual_unlock: bool,
+    },
     /// Print a one-time code that pairs a device with a user
     Pair { user: String },
     /// Show or change settings
     Settings {
         /// Changes as key=value; the value is JSON, for example trash_days=14
         changes: Vec<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum KeysCommand {
+    /// Create the encryption key and show the recovery key once
+    Init {
+        /// Ask for the password at every start instead of storing the key
+        #[arg(long)]
+        manual_unlock: bool,
+    },
+    /// Show whether encryption is set up
+    Status,
+    /// Unlock the running service
+    Unlock {
+        #[arg(long)]
+        recovery_key: bool,
+    },
+    /// Set a new encryption password
+    ChangePassword {
+        /// Authorise the change with the recovery key
+        #[arg(long)]
+        recovery_key: bool,
+    },
+    /// Store the key for automatic start, or remove it
+    AutoUnlock {
+        #[arg(value_parser = ["on", "off"])]
+        mode: String,
     },
 }
 
@@ -72,6 +132,8 @@ enum UserCommand {
 enum StorageCommand {
     /// Add a storage described by a JSON document read from standard input
     Add { name: String },
+    /// Replace the description of a storage, for example with new credentials
+    Set { name: String },
     /// Add a storage in a folder on this server
     AddLocal { name: String, path: PathBuf },
     /// List storages
@@ -121,11 +183,11 @@ fn parse_size(text: &str) -> Result<u64, String> {
 }
 
 /// Reads a secret without echo, or one line when input is not a terminal.
-fn read_secret(prompt: &str) -> Result<String> {
+fn read_secret(prompt: &str, repeat: bool) -> Result<String> {
     use std::io::{IsTerminal, stdin};
     if stdin().is_terminal() {
         let first = rpassword::prompt_password(format!("{prompt}: "))?;
-        if rpassword::prompt_password("Repeat: ")? != first {
+        if repeat && rpassword::prompt_password("Repeat: ")? != first {
             bail!("the entries do not match");
         }
         return Ok(first);
@@ -178,12 +240,154 @@ fn main() -> Result<()> {
     tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(execute(cli, config))
 }
 
+/// Makes sure that only one service, or a restore, uses the data folder.
+fn lock_server(dir: &Path) -> Result<std::fs::File> {
+    let path = dir.join("server.lock");
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .with_context(|| format!("cannot use {}", path.display()))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(std::fs::TryLockError::WouldBlock) => {
+            bail!("the Dyskova service is running; stop it first")
+        }
+        Err(std::fs::TryLockError::Error(e)) => Err(e).context("cannot lock the data folder"),
+    }
+}
+
+fn read_storage_config(input: impl std::io::Read) -> Result<StorageConfig> {
+    serde_json::from_reader(input).context("the storage description is not valid")
+}
+
+fn print_backup(id: &str) {
+    let at = time::OffsetDateTime::from_unix_timestamp(backup::created_at(id))
+        .unwrap_or(time::OffsetDateTime::UNIX_EPOCH);
+    println!(
+        "{id}\t{}",
+        at.format(&time::format_description::well_known::Rfc3339).unwrap_or_default()
+    );
+}
+
+async fn restore(dir: &Path, command: Command) -> Result<()> {
+    let Command::Restore { storage, recovery_key, id, list, manual_unlock } = command else {
+        bail!("not a restore")
+    };
+    let file = std::fs::File::open(&storage)
+        .with_context(|| format!("cannot read {}", storage.display()))?;
+    let config = read_storage_config(file)?;
+    if list {
+        for id in backup::list(&*backup::open_provider(&config)?).await? {
+            print_backup(&id);
+        }
+        return Ok(());
+    }
+    let _lock = lock_server(dir)?;
+    backup::check_clean(dir)?;
+    let prompt = if recovery_key { "Recovery key" } else { "Encryption password" };
+    let secret = Secret::new(read_secret(prompt, false)?, recovery_key);
+    let options = backup::RestoreOptions { config, id, auto_unlock: !manual_unlock };
+    let manifest = backup::restore(dir, &options, &secret).await?;
+    let at = time::OffsetDateTime::from_unix_timestamp(manifest.created_at)?
+        .format(&time::format_description::well_known::Rfc3339)?;
+    println!("restored the metadata of {:?} from {at}", manifest.server_name);
+    println!("start the service, then run: dyskova-server disk check NAME");
+    Ok(())
+}
+
+async fn keys(app: &Arc<App>, command: KeysCommand) -> Result<()> {
+    let dir = &app.config.data_dir;
+    let load = || Keystore::load(dir)?.context("encryption is not set up yet");
+    match command {
+        KeysCommand::Init { manual_unlock } => {
+            if app.has_keystore() {
+                bail!("encryption is already set up");
+            }
+            let password = read_secret("Encryption password", true)?;
+            let (store, vault, recovery) = Keystore::create(&password)?;
+            println!("Recovery key, shown only this once:\n\n  {}\n", *recovery);
+            println!("Write it down and keep it away from this server. Without it, a");
+            println!("forgotten password makes all encrypted data unreadable.");
+            use std::io::IsTerminal;
+            if std::io::stdin().is_terminal() {
+                let typed = rpassword::prompt_password("Type the recovery key to confirm: ")?;
+                store.unlock(&Secret::new(typed, true)).context("nothing was saved")?;
+            }
+            if !manual_unlock {
+                vault.save_auto(dir)?;
+            }
+            store.save(dir)
+        }
+        KeysCommand::Status => {
+            let auto = vault::auto_unlock_path(dir).exists();
+            match Keystore::load(dir)? {
+                None => println!("encryption is not set up"),
+                Some(k) if auto => println!("key {}, automatic unlock", k.id),
+                Some(k) => println!("key {}, manual unlock", k.id),
+            }
+            Ok(())
+        }
+        KeysCommand::Unlock { recovery_key } => {
+            let prompt = if recovery_key { "Recovery key" } else { "Encryption password" };
+            let secret = read_secret(prompt, false)?;
+            control::send(dir, &control::Command::Unlock { secret, recovery: recovery_key })
+                .await?;
+            println!("unlocked");
+            Ok(())
+        }
+        KeysCommand::ChangePassword { recovery_key } => {
+            let mut store = load()?;
+            let prompt = if recovery_key { "Recovery key" } else { "Current password" };
+            let vault = store.unlock(&Secret::new(read_secret(prompt, false)?, recovery_key))?;
+            store.change_password(&vault, &read_secret("New password", true)?)?;
+            store.save(dir)?;
+            println!("the password was changed; the next backup uses it");
+            Ok(())
+        }
+        KeysCommand::AutoUnlock { mode } => {
+            if mode == "off" {
+                match std::fs::remove_file(vault::auto_unlock_path(dir)) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                    _ => return Ok(()),
+                }
+            }
+            let secret = Secret::new(read_secret("Encryption password", false)?, false);
+            let vault: Vault = load()?.unlock(&secret)?;
+            vault.save_auto(dir)
+        }
+    }
+}
+
 async fn execute(cli: Cli, config: Config) -> Result<()> {
+    if matches!(cli.command, Command::Restore { .. }) {
+        return restore(&config.data_dir, cli.command).await;
+    }
+    let _lock = match cli.command {
+        Command::Run => Some(lock_server(&config.data_dir)?),
+        _ => None,
+    };
     let app = App::open(config)?;
     match cli.command {
         Command::Run => serve(app).await,
+        Command::Restore { .. } => bail!("handled above"),
+        Command::Keys(command) => keys(&app, command).await,
+        Command::Backup { list: Some(name) } => {
+            for id in backup::list(&*app.store(&name)?).await? {
+                print_backup(&id);
+            }
+            Ok(())
+        }
+        Command::Backup { list: None } => {
+            if !backup::run(&app, true).await? {
+                bail!("there is no disk yet, so there is nothing to back up");
+            }
+            println!("backup finished");
+            Ok(())
+        }
         Command::User(UserCommand::Add { name, admin }) => {
-            let password = read_secret("Password")?;
+            let password = read_secret("Password", true)?;
             auth::check_password_rules(&password)?;
             let hash = auth::hash_password(&password)?;
             let role = if admin { Role::Admin } else { Role::User };
@@ -200,12 +404,15 @@ async fn execute(cli: Cli, config: Config) -> Result<()> {
             Ok(())
         }),
         Command::Storage(StorageCommand::Add { name }) => {
-            let config = serde_json::from_reader(std::io::stdin().lock())
-                .context("the storage description is not valid")?;
-            add_storage(&app, &name, &config).await
+            let config = read_storage_config(std::io::stdin().lock())?;
+            save_storage(&app, &name, &config, false).await
+        }
+        Command::Storage(StorageCommand::Set { name }) => {
+            let config = read_storage_config(std::io::stdin().lock())?;
+            save_storage(&app, &name, &config, true).await
         }
         Command::Storage(StorageCommand::AddLocal { name, path }) => {
-            add_storage(&app, &name, &storage::StorageConfig::Local { path }).await
+            save_storage(&app, &name, &StorageConfig::Local { path }, false).await
         }
         Command::Storage(StorageCommand::List) => {
             for (name, kind) in app.db.read(storage::names)? {
@@ -224,7 +431,9 @@ async fn execute(cli: Cli, config: Config) -> Result<()> {
         }
         Command::Disk(DiskCommand::Create { name, owner, storage, size }) => {
             app.store(&storage)?;
+            let vault = app.vault().ok();
             let id = app.db.tx(|c| {
+                storage::check_for_disk(c, vault.as_deref(), &storage)?;
                 let owner = auth::user_by_name(c, &owner)?;
                 meta::create_disk(c, &name, owner, &storage, size)
             })?;
@@ -276,11 +485,12 @@ async fn execute(cli: Cli, config: Config) -> Result<()> {
     }
 }
 
-async fn add_storage(app: &App, name: &str, config: &storage::StorageConfig) -> Result<()> {
-    let store = storage::build(config)?;
+async fn save_storage(app: &App, name: &str, config: &StorageConfig, replace: bool) -> Result<()> {
+    let store = app.build_store(config)?;
     storage::probe(&*store).await.context("the storage does not work")?;
-    app.db.tx(|c| storage::save(c, name, config))?;
-    println!("storage {name} added");
+    let vault = app.vault().ok();
+    app.db.tx(|c| storage::save(c, vault.as_deref(), name, config, replace))?;
+    println!("storage {name} {}", if replace { "changed" } else { "added" });
     Ok(())
 }
 
@@ -318,20 +528,42 @@ async fn serve(app: Arc<App>) -> Result<()> {
         loop {
             tokio::time::sleep(Duration::from_secs(2)).await;
             if let Err(e) = watcher.reload_settings() {
-                tracing::warn!("cannot reload settings: {e:#}");
+                tracing::warn!("cannot read changed settings: {e:#}");
             }
         }
     });
     let keeper = app.clone();
     tokio::spawn(async move {
         loop {
-            let pause = keeper.settings().maintenance_interval_secs;
-            tokio::time::sleep(Duration::from_secs(pause)).await;
+            keeper.pause(|s| s.maintenance_interval_secs).await;
             if let Err(e) = chunks::maintenance(&keeper).await {
                 tracing::error!("maintenance failed: {e:#}");
             }
         }
     });
+    let saver = app.clone();
+    tokio::spawn(async move {
+        loop {
+            saver.pause(|s| s.backup_interval_secs).await;
+            if !saver.settings().backup || !saver.has_keystore() || saver.is_locked() {
+                continue;
+            }
+            match backup::run(&saver, false).await {
+                Ok(true) => tracing::info!("the metadata was backed up"),
+                Ok(false) => {}
+                Err(e) => tracing::error!("{e:#}"),
+            }
+        }
+    });
+    let control = control::serve(app.clone());
+    tokio::spawn(async move {
+        if let Err(e) = control.await {
+            tracing::error!("{e:#}");
+        }
+    });
+    if app.is_locked() {
+        tracing::warn!("the server is locked; run: dyskova-server keys unlock");
+    }
     let mut transfer = tokio::spawn(transfer::run(app, stop.clone()));
 
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;

@@ -158,3 +158,13 @@ pub fn set_meta(conn: &Connection, key: &str, value: &[u8]) -> Result<()> {
     )?;
     Ok(())
 }
+
+/// Increases a counter that tells running services to reload something.
+pub fn bump(conn: &Connection, key: &str) -> Result<()> {
+    let next = get_meta(conn, key)?.map_or(0, |v| counter(&v)).wrapping_add(1);
+    set_meta(conn, key, &next.to_le_bytes())
+}
+
+pub fn counter(raw: &[u8]) -> u64 {
+    raw.try_into().map_or(0, u64::from_le_bytes)
+}

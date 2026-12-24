@@ -141,7 +141,14 @@ impl Remote {
         write_msg(&mut stream, &hello).await?;
         let answer = tokio::time::timeout(Duration::from_secs(10), read_msg(&mut stream)).await??;
         match unwrap(answer)? {
-            Response::Welcome { epoch, .. } => *self.epoch.lock() = Some(epoch),
+            Response::Welcome { epoch, .. } => {
+                let old = self.epoch.lock().replace(epoch);
+                // The request that is waiting for this connection was made for
+                // the old state of the server, so it must not be sent.
+                if old.is_some_and(|old| old != epoch) {
+                    bail!("the server was restored from a backup");
+                }
+            }
             other => bail!("unexpected answer: {other:?}"),
         }
         Ok(stream)
@@ -194,9 +201,23 @@ impl Remote {
     /// Sends a request. All requests are safe to repeat, so a stream that died
     /// while idle is replaced once.
     async fn call(&self, request: &Request, timeout: Duration) -> Result<Response> {
+        self.call_in(None, request, timeout).await
+    }
+
+    /// Like [`Self::call`], but only while the server has the given epoch.
+    async fn call_in(
+        &self,
+        epoch: Option<Id>,
+        request: &Request,
+        timeout: Duration,
+    ) -> Result<Response> {
         let mut fresh = false;
         loop {
             let (mut stream, reused) = self.stream(fresh).await?;
+            if epoch.is_some() && epoch != self.epoch() {
+                self.give_back(stream);
+                bail!("the server was restored from a backup");
+            }
             let exchange = async {
                 write_msg(&mut stream, request).await?;
                 read_msg::<_, Response>(&mut stream).await
@@ -244,9 +265,10 @@ impl Remote {
         }
     }
 
-    pub async fn push(&self, disk: Id, ops: Vec<NumberedOp>) -> Result<Vec<OpResult>> {
+    /// Sends changes that were prepared for the server state `epoch`.
+    pub async fn push(&self, disk: Id, epoch: Id, ops: Vec<NumberedOp>) -> Result<Vec<OpResult>> {
         let timeout = REQUEST_TIMEOUT * 5;
-        match self.call(&Request::PushOps { disk, ops }, timeout).await? {
+        match self.call_in(Some(epoch), &Request::PushOps { disk, ops }, timeout).await? {
             Response::OpResults(r) => Ok(r),
             other => bail!("unexpected answer: {other:?}"),
         }

@@ -8,7 +8,7 @@ use anyhow::{Context, Result};
 use dyskova_common::frame::{MAX_FRAME, read_data, read_msg_opt, write_data, write_msg};
 use dyskova_common::ids::{ChunkHash, Id};
 use dyskova_common::proto::{ErrorCode, Op, OpResult, Request, Response};
-use dyskova_common::transport::{BiStream, TransportKind, quic_server_config};
+use dyskova_common::transport::{BiStream, TransportKind, quic_listen};
 use dyskova_common::{CHUNK_SIZE, DATA_PIECE, PROTO_VERSION, now_secs, tls};
 use rusqlite::params;
 use std::net::SocketAddr;
@@ -67,9 +67,8 @@ async fn listen(
         tls::server_config(app.cert.clone(), app.tls_key(), &settings.cipher_suites, transport)
     };
     if settings.quic {
-        let endpoint =
-            quinn::Endpoint::server(quic_server_config(tls(TransportKind::Quic)?)?, addr)
-                .with_context(|| format!("cannot listen on UDP {addr}"))?;
+        let endpoint = quic_listen(addr, tls(TransportKind::Quic)?, app.tls_key().secret_der())
+            .with_context(|| format!("cannot listen on UDP {addr}"))?;
         tracing::info!("listening for QUIC on {addr}");
         tasks.spawn(serve_quic(app.clone(), endpoint, stop.clone()));
     }

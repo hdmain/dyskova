@@ -201,7 +201,8 @@ fn trash_expires_and_unused_chunks_are_collected() {
     let file = ok(t.create(t.a, Id::ROOT, "f", Kind::File));
     let v1 = ok(t.commit(t.a, file.id, 0, "data"));
     ok(t.op(t.a, Op::Delete { id: file.id, base_rev: v1.content_rev }));
-    let gc = |grace| t.db.tx(|c| meta::collect_garbage(c, grace)).unwrap();
+    let gc =
+        |grace| t.db.tx(|c| meta::collect_garbage(c, dyskova_common::now_secs() - grace)).unwrap();
     assert_eq!(t.db.tx(|c| meta::purge_expired(c, 30)).unwrap(), 0);
     assert!(gc(0).is_empty(), "trash still needs its chunks");
 

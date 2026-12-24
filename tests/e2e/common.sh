@@ -93,3 +93,27 @@ sum() { b=$(sha256sum "$1"); echo "${b%% *}"; }
 random_file() { head -c "$2" /dev/urandom >"$1"; }
 # Bytes the cache of a client really occupies.
 cache_bytes() { find "$WORK/$1/disks" -path '*/slots/*' -type f -printf '%s\n' | awk '{s+=$1} END {print s+0}'; }
+
+# Exit code that e2e.sh reports as "skipped".
+skip() { echo "SKIP: $*"; exit 77; }
+
+# Starts an S3 server in a container of our own and creates a bucket. Its files
+# are visible in $WORK/s3, so tests can look at what a provider would see.
+start_s3() {
+    docker info >/dev/null 2>&1 || skip "docker is not available, S3 was not tested"
+    S3_PORT=$((PORT + 5)); S3_NAME="dyskova-e2e-s3-$PORT"; S3_KEY=e2ekey; S3_SECRET="$(head -c 15 /dev/urandom | base64 | tr -d '+/=')"
+    mkdir -p "$WORK/s3"
+    docker rm -f "$S3_NAME" >/dev/null 2>&1 || true
+    docker run -d --name "$S3_NAME" -p "127.0.0.1:$S3_PORT:7070" -v "$WORK/s3:/data" \
+        -e ROOT_ACCESS_KEY="$S3_KEY" -e ROOT_SECRET_KEY="$S3_SECRET" \
+        "${E2E_S3_IMAGE:-versity/versitygw:latest}" posix /data >/dev/null
+    wait_for 20 "S3 server is running" s3_bucket
+}
+s3_bucket() {
+    curl -sf -X PUT --aws-sigv4 "aws:amz:us-east-1:s3" --user "$S3_KEY:$S3_SECRET" "http://127.0.0.1:$S3_PORT/bucket"
+}
+s3_json() { # prefix [secret]
+    printf '{"kind":"s3","endpoint":"http://127.0.0.1:%s","region":"us-east-1","bucket":"bucket","prefix":"%s","access_key":"%s","secret_key":"%s"}' \
+        "$S3_PORT" "$1" "$S3_KEY" "${2:-$S3_SECRET}"
+}
+extra_cleanup() { [ -z "${S3_NAME:-}" ] || docker rm -f "$S3_NAME" >/dev/null 2>&1; }

@@ -25,6 +25,41 @@
 - **Every change has a number per device.** Repeating it after a lost connection has no
   second effect.
 
+- **A restarted server can end old QUIC connections.** The keys for stateless resets and
+  connection ids are derived from the TLS key, so clients reconnect at once instead of
+  waiting for a timeout.
+
+## Encryption
+
+- **The encryption password is separate from the login passwords.** It protects the
+  random master key with Argon2id (128 MiB, 4 passes). A second copy of the master key is
+  wrapped with the recovery key (256 random bits).
+- **Every object has its own key.** Key and nonce are derived with HKDF-SHA256 from the
+  master key and 32 fresh random bytes, so no key and nonce pair occurs twice. The object
+  name is authenticated, so a provider cannot swap objects unnoticed.
+- **Names are encrypted with AES-256-SIV**, one path level at a time and bound to the
+  folder. This is deterministic, otherwise objects could not be found again.
+- **External providers need a crypt layer.** The server refuses a disk whose data would
+  reach S3 without one. Local storage may be used with or without it.
+- **Credentials of providers are encrypted in the database.**
+- **`http://` is accepted only for addresses on the server itself**, for example a
+  storage container on the same machine.
+- **Automatic unlock is the default.** The plain master key is then in `unlock.key`,
+  readable only by the service user, so the server starts without a person. The
+  alternative asks for the password after every start.
+
+## Backup and restore
+
+- **Backups go to every provider that holds data of a disk**, by default every 15 minutes
+  if something changed. The newest 10 and one per day for a week are kept.
+- **A backup contains** the database and the TLS certificate with its key, so devices
+  keep working after a restore without pairing again.
+- **Unused chunks are deleted only after a newer backup exists**, so the newest backup
+  never refers to missing data. Older copies may.
+- **After a restore the server gets a new epoch.** Devices compare all their files and
+  send changes again that the backup did not have. A file that was deleted after the
+  backup comes back, which is safer than losing one.
+
 ## Client cache
 
 - **Slot states:** private (being written), sealed (waiting for upload), clean

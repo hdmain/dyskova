@@ -1,6 +1,7 @@
 //! Chunk contents: storing, reading, adopting and deleting.
 
 use crate::app::App;
+use crate::backup;
 use crate::meta;
 use anyhow::{Context, Result, bail};
 use bytes::Bytes;
@@ -62,8 +63,12 @@ pub async fn maintenance(app: &App) -> Result<()> {
     let settings = app.settings();
     let days = settings.trash_days;
     let purged = app.db.run(move |c| meta::purge_expired(c, days)).await?;
-    let grace = settings.gc_grace_secs;
-    let garbage = app.db.run(move |c| meta::collect_garbage(c, grace)).await?;
+    let mut before = dyskova_common::now_secs() - settings.gc_grace_secs as i64;
+    // The newest metadata backup must never refer to a deleted chunk.
+    if settings.backup && app.has_keystore() {
+        before = before.min(app.db.read(backup::covered_until)?);
+    }
+    let garbage = app.db.run(move |c| meta::collect_garbage(c, before)).await?;
     let mut removed = 0usize;
     for (disk, hash) in garbage {
         let _guard = app.lock_chunk(disk, hash).await;

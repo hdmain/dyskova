@@ -32,7 +32,10 @@ REMOTE
 done
 failed=0
 for suite in "${SUITES[@]}"; do
-    if wait "${JOBS[$suite]}"; then
+    wait "${JOBS[$suite]}"; code=$?
+    if [ $code -eq 77 ]; then
+        echo "SKIP $suite: $(grep '^SKIP' "$LOGS/$suite" | cut -d' ' -f2-)"
+    elif [ $code -eq 0 ]; then
         echo "PASS $suite ($(grep -c '^  ok' "$LOGS/$suite") checks)"
         [ "${VERBOSE:-0}" = 0 ] || cat "$LOGS/$suite"
     else

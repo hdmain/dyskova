@@ -1,5 +1,6 @@
 //! Bootstrap configuration file and runtime settings.
 
+use crate::vault::Cipher;
 use anyhow::{Context, Result, bail};
 use dyskova_common::DEFAULT_TRANSFER_PORT;
 use dyskova_common::tls::CipherSuite;
@@ -55,6 +56,13 @@ pub struct Settings {
     /// How long unreferenced chunks are kept before they are deleted.
     pub gc_grace_secs: u64,
     pub maintenance_interval_secs: u64,
+    /// How new objects are encrypted in crypt storages.
+    pub encryption: Cipher,
+    /// Encrypted copies of the metadata are kept in the storages of the disks.
+    pub backup: bool,
+    pub backup_interval_secs: u64,
+    /// Newest copies to keep, besides one for each of the last seven days.
+    pub backup_keep: u32,
 }
 
 impl Default for Settings {
@@ -68,6 +76,10 @@ impl Default for Settings {
             trash_days: 30,
             gc_grace_secs: 24 * 3600,
             maintenance_interval_secs: 3600,
+            encryption: Cipher::default(),
+            backup: true,
+            backup_interval_secs: 900,
+            backup_keep: 10,
         }
     }
 }
@@ -90,6 +102,12 @@ impl Settings {
         }
         if !(1..=86_400).contains(&self.maintenance_interval_secs) {
             bail!("maintenance_interval_secs must be between 1 and 86400");
+        }
+        if !(1..=86_400).contains(&self.backup_interval_secs) {
+            bail!("backup_interval_secs must be between 1 and 86400");
+        }
+        if !(2..=1000).contains(&self.backup_keep) {
+            bail!("backup_keep must be between 2 and 1000");
         }
         Ok(())
     }

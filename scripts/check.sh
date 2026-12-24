@@ -14,7 +14,11 @@ SCOPE=(--workspace)
 declare -A JOBS
 cargo fmt --all --check >"$LOGS/fmt" 2>&1 & JOBS[fmt]=$!
 CARGO_TARGET_DIR="$BASE/clippy" cargo clippy "${SCOPE[@]}" --all-targets -- -D warnings >"$LOGS/clippy" 2>&1 & JOBS[clippy]=$!
-CARGO_TARGET_DIR="$BASE/test" timeout "${TEST_TIMEOUT:-600}" cargo test "${SCOPE[@]}" >"$LOGS/test" 2>&1 & JOBS[test]=$!
+# Only the tests themselves are limited in time, not their compilation.
+(
+    export CARGO_TARGET_DIR="$BASE/test"
+    cargo test "${SCOPE[@]}" --no-run && timeout "${TEST_TIMEOUT:-300}" cargo test "${SCOPE[@]}"
+) >"$LOGS/test" 2>&1 & JOBS[test]=$!
 
 failed=0
 for job in fmt clippy test; do
