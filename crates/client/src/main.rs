@@ -1,5 +1,6 @@
 //! Dyskova client: background service and command line tool.
 
+mod backoff;
 #[cfg(windows)]
 mod cfapi;
 mod config;

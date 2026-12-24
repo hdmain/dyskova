@@ -11,7 +11,9 @@ pub mod ftp;
 #[cfg(test)]
 mod layer_tests;
 pub mod local;
+pub mod outage;
 pub mod remote;
+pub mod spool;
 pub mod union;
 
 use crate::config::Settings;
@@ -20,6 +22,7 @@ use crate::vault::{Cipher, Vault};
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use bytes::Bytes;
+use outage::Paused;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -67,6 +70,25 @@ pub trait Store: Send + Sync {
     async fn list(&self, prefix: &str) -> Result<Vec<String>>;
     /// Capacity, when the storage can report it.
     async fn space(&self) -> Result<Option<Space>>;
+    /// Why the storage does not work for this key at the moment, if that is known.
+    /// Every key has the same answer except in combined storages.
+    fn outage(&self, _key: &str) -> Option<Paused> {
+        None
+    }
+    /// Whether it makes sense to send an object with this key now.
+    fn accepts(&self, key: &str) -> bool {
+        self.outage(key).is_none_or(|p| !p.blocked)
+    }
+    /// Stores an object at the provider itself, not in the upload cache.
+    async fn put_through(&self, key: &str, data: Bytes) -> Result<()> {
+        self.put(key, data).await
+    }
+    /// Sends what waits in the upload cache, until something fails.
+    async fn send_waiting(&self) -> Result<()> {
+        Ok(())
+    }
+    /// Lets the next request through during a pause.
+    fn try_now(&self) {}
     /// Prefixes under which objects can be stored.
     fn folders(&self) -> Vec<String> {
         vec![String::new()]
@@ -109,6 +131,9 @@ pub enum StorageConfig {
         folder: String,
         username: String,
         password: String,
+        /// Connections at the same time. Every transfer opens a second one for its data.
+        #[serde(default = "default_connections")]
+        connections: usize,
     },
     /// Google Drive, with an OAuth client of the user.
     Gdrive {
@@ -140,6 +165,11 @@ pub enum StorageConfig {
     Alias { storage: String, path: String },
 }
 
+/// Many providers accept only eight or ten connections.
+fn default_connections() -> usize {
+    4
+}
+
 fn default_level() -> i32 {
     3
 }
@@ -158,6 +188,15 @@ impl StorageConfig {
             Self::Union { .. } => "union",
             Self::Combine { .. } => "combine",
             Self::Alias { .. } => "alias",
+        }
+    }
+
+    /// Objects that are sent from the upload cache at the same time. Reading needs
+    /// connections as well.
+    pub fn parallel(&self) -> usize {
+        match self {
+            Self::Ftp { connections, .. } => (connections / 2).max(1),
+            _ => 4,
         }
     }
 
@@ -258,8 +297,11 @@ impl StorageConfig {
                     bail!("username and password are required");
                 }
             }
-            Self::Ftp { endpoint, folder, username, password } => {
+            Self::Ftp { endpoint, folder, username, password, connections } => {
                 ftp::check(endpoint, folder, username, password)?;
+                if !(1..=16).contains(connections) {
+                    bail!("the number of connections must be between 1 and 16");
+                }
             }
             Self::Gdrive { client_id, client_secret, refresh_token, .. } => {
                 if client_id.is_empty() || client_secret.is_empty() || refresh_token.is_empty() {
@@ -536,7 +578,7 @@ pub fn build(config: &StorageConfig, cx: &BuildContext<'_>) -> Result<SharedStor
             if *virtual_host {
                 s3 = s3.enable_virtual_host_style();
             }
-            Arc::new(remote::RemoteStore::new(opendal::Operator::new(s3)?))
+            Arc::new(remote::RemoteStore::new("the S3 storage", opendal::Operator::new(s3)?))
         }
         StorageConfig::Webdav { endpoint, folder, username, password } => {
             let webdav = opendal::services::Webdav::default()
@@ -547,10 +589,13 @@ pub fn build(config: &StorageConfig, cx: &BuildContext<'_>) -> Result<SharedStor
                 // Many servers refuse to list a whole tree at once.
                 .disable_depth_infinity(true)
                 .disable_create_dir(true);
-            Arc::new(remote::RemoteStore::with_folders(opendal::Operator::new(webdav)?))
+            Arc::new(remote::RemoteStore::with_folders(
+                "the WebDAV server",
+                opendal::Operator::new(webdav)?,
+            ))
         }
-        StorageConfig::Ftp { endpoint, folder, username, password } => {
-            Arc::new(ftp::FtpStore::new(endpoint, folder, username, password)?)
+        StorageConfig::Ftp { endpoint, folder, username, password, connections } => {
+            Arc::new(ftp::FtpStore::new(endpoint, folder, username, password, *connections)?)
         }
         StorageConfig::Gdrive { folder, client_id, client_secret, refresh_token } => {
             let gdrive = opendal::services::Gdrive::default()
@@ -558,7 +603,10 @@ pub fn build(config: &StorageConfig, cx: &BuildContext<'_>) -> Result<SharedStor
                 .client_id(client_id)
                 .client_secret(client_secret)
                 .refresh_token(refresh_token);
-            Arc::new(remote::RemoteStore::with_folders(opendal::Operator::new(gdrive)?))
+            Arc::new(remote::RemoteStore::with_folders(
+                "Google Drive",
+                opendal::Operator::new(gdrive)?,
+            ))
         }
         StorageConfig::Chunker { storage, part_size } => Arc::new(chunker::ChunkerStore {
             inner: (cx.open)(storage)?,
@@ -612,6 +660,18 @@ mod tests {
             assert!(check_key(bad).is_err(), "{bad}");
         }
         assert!(check_key("data/aa/bb").is_ok());
+    }
+
+    #[test]
+    fn older_ftp_settings_still_load() {
+        let old = r#"{"kind":"ftp","endpoint":"ftps://x.com","folder":"a","username":"u","password":"p"}"#;
+        let config: StorageConfig = serde_json::from_str(old).unwrap();
+        assert!(matches!(config, StorageConfig::Ftp { connections: 4, .. }));
+        config.check().unwrap();
+        for bad in ["0", "17"] {
+            let new = old.replace("}", &format!(",\"connections\":{bad}}}"));
+            assert!(serde_json::from_str::<StorageConfig>(&new).unwrap().check().is_err());
+        }
     }
 
     #[test]

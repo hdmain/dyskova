@@ -88,6 +88,9 @@ add_mount() { # client disk cache
     cli "$1" mount add "$2" "$WORK/mnt-$1" --cache "$3" >/dev/null
     wait_for 10 "disk is mounted on $1" mountpoint -q "$WORK/mnt-$1"
 }
+# Objects in the upload cache of the server, on their way to a provider.
+spooled() { find "$WORK/${SERVER:-server}/spool" -type f -size +0 2>/dev/null | wc -l; }
+nothing_spooled() { [ "$(spooled)" = 0 ]; }
 stat_of() { cli "$1" status --json | jq -r ".[0].$2"; }
 sum() { b=$(sha256sum "$1"); echo "${b%% *}"; }
 random_file() { head -c "$2" /dev/urandom >"$1"; }

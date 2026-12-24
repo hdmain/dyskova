@@ -71,11 +71,16 @@ pub async fn maintenance(app: &App) -> Result<()> {
     let garbage = app.db.run(move |c| meta::collect_garbage(c, before)).await?;
     let mut removed = 0usize;
     for (disk, hash) in garbage {
+        // It stays on the list until the storage answers again.
+        let store = app.store_for_disk(disk)?;
+        if store.outage(&object_key(disk, hash)).is_some_and(|p| p.blocked) {
+            continue;
+        }
         let _guard = app.lock_chunk(disk, hash).await;
         // Forget the chunk first: if deleting the object fails, only space is
         // wasted, and a new upload of the same data stores it again.
         if app.db.run(move |c| meta::forget_orphan(c, disk, hash)).await? {
-            match app.store_for_disk(disk)?.delete(&object_key(disk, hash)).await {
+            match store.delete(&object_key(disk, hash)).await {
                 Ok(()) => removed += 1,
                 Err(e) => tracing::warn!("cannot delete chunk {hash}: {e:#}"),
             }
@@ -83,6 +88,9 @@ pub async fn maintenance(app: &App) -> Result<()> {
     }
     for (disk, storage) in app.db.read(|c| meta::deleted_disks(c, before))? {
         let store = app.store(&storage)?;
+        if store.outage(&format!("data/{disk}")).is_some_and(|p| p.blocked) {
+            continue;
+        }
         // Deleting an object can reveal parts left over from older uploads.
         for _ in 0..3 {
             let keys = store.list(&format!("data/{disk}")).await?;

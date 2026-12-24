@@ -11,6 +11,7 @@ step "setup"
 if s3_json main | srv storage add s3 >/dev/null; then fail "S3 worked without an encryption key"; fi
 ok "an external storage needs an encryption key"
 password | srv keys init >"$WORK/recovery"
+srv settings upload_cache=0 >/dev/null # This suite is about the way to the provider.
 grep -qE '^  ([A-Z2-9]{5}-)+' "$WORK/recovery" || fail "no recovery key"
 ok "the recovery key is shown"
 if password | srv keys init >/dev/null; then fail "the key was replaced"; fi

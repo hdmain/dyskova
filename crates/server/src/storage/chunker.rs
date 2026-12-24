@@ -5,6 +5,7 @@
 //! The main object is written last and deleted last. An object with missing or
 //! foreign parts therefore counts as absent and is simply uploaded again.
 
+use super::outage::Paused;
 use super::{SharedStore, Space, Store, check_key};
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
@@ -132,5 +133,17 @@ impl Store for ChunkerStore {
 
     async fn space(&self) -> Result<Option<Space>> {
         self.inner.space().await
+    }
+
+    fn outage(&self, key: &str) -> Option<Paused> {
+        self.inner.outage(key)
+    }
+
+    fn accepts(&self, key: &str) -> bool {
+        self.inner.accepts(key)
+    }
+
+    fn try_now(&self) {
+        self.inner.try_now();
     }
 }

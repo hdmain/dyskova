@@ -7,12 +7,10 @@ license.workspace = true
 publish.workspace = true
 description = "Dyskova for Windows: keeps the client running and shows an icon in the taskbar"
 
-[dependencies]
+[target.'cfg(windows)'.dependencies]
 dyskova-common.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-
-[target.'cfg(windows)'.dependencies]
 native-windows-gui = { version = "1.0.13", default-features = false, features = [
     "cursor",
     "embed-resource",

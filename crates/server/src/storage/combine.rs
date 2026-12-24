@@ -1,6 +1,7 @@
 //! Joins several storages into one tree, each in a folder of its own, and
 //! `alias`, which gives a folder of a storage a name.
 
+use super::outage::Paused;
 use super::{SharedStore, Space, Store, check_key, total_space};
 use anyhow::{Context, Result};
 use async_trait::async_trait;
@@ -58,6 +59,22 @@ impl Store for CombineStore {
         Ok(total_space(try_join_all(self.folders.values().map(|s| s.space())).await?))
     }
 
+    fn outage(&self, key: &str) -> Option<Paused> {
+        if key.is_empty() {
+            return self.folders.values().find_map(|s| s.outage(""));
+        }
+        let (store, key) = self.find(key).ok()?;
+        store.outage(key)
+    }
+
+    fn accepts(&self, key: &str) -> bool {
+        self.find(key).is_ok_and(|(store, key)| store.accepts(key))
+    }
+
+    fn try_now(&self) {
+        self.folders.values().for_each(|s| s.try_now());
+    }
+
     fn folders(&self) -> Vec<String> {
         self.folders.keys().map(|f| format!("{f}/")).collect()
     }
@@ -98,5 +115,17 @@ impl Store for AliasStore {
 
     async fn space(&self) -> Result<Option<Space>> {
         self.inner.space().await
+    }
+
+    fn outage(&self, key: &str) -> Option<Paused> {
+        self.inner.outage(&format!("{}/{key}", self.path))
+    }
+
+    fn accepts(&self, key: &str) -> bool {
+        self.inner.accepts(&format!("{}/{key}", self.path))
+    }
+
+    fn try_now(&self) {
+        self.inner.try_now();
     }
 }

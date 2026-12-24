@@ -22,6 +22,7 @@ const UPLOADS: usize = 6;
 const BATCH: usize = 64;
 const LONG_POLL: Duration = Duration::from_secs(25);
 const RETRY: Duration = Duration::from_secs(2);
+const LONGEST_RETRY: Duration = Duration::from_secs(10);
 
 /// Starts all background loops of a disk.
 pub fn start(engine: &Arc<Engine>) -> tokio::task::JoinSet<()> {
@@ -60,9 +61,17 @@ async fn upload_loop(engine: Arc<Engine>) {
         if tokio::time::Instant::now() < quiet_until {
             continue;
         }
+        if engine.uploads.wait().is_some() {
+            continue;
+        }
+        // One chunk finds out whether the storage works again.
+        let careful = engine.uploads.problem().is_some();
         let waiting = engine.store.lock().unconfirmed();
         let idle = waiting.is_empty();
         for (slot, hash) in waiting {
+            if careful && !active.lock().is_empty() {
+                break;
+            }
             if !active.lock().insert(hash) {
                 continue;
             }
@@ -84,7 +93,7 @@ async fn upload_loop(engine: Arc<Engine>) {
         }
         if engine.remote.offline_reason().is_some() {
             quiet_until = tokio::time::Instant::now() + RETRY;
-        } else if idle {
+        } else if idle && engine.reads.wait().is_none() {
             fetch_pinned(&engine);
         }
     }
@@ -138,7 +147,7 @@ async fn upload_chunk(engine: &Engine, slot: i64, hash: ChunkHash) -> Result<()>
     if data.is_empty() {
         engine.store.lock().set_confirmed(hash, true)?;
     } else {
-        engine.remote.put_chunk(engine.disk, hash, &data).await?;
+        engine.put_chunk(hash, &data).await?;
         engine.store.lock().set_confirmed(hash, true)?;
         engine.counters.uploaded.fetch_add(data.len() as u64, Relaxed);
     }
@@ -172,19 +181,24 @@ struct Captured {
 
 async fn push_loop(engine: Arc<Engine>) {
     let mut captured: Option<Captured> = None;
+    let mut failures = 0u32;
     loop {
         let pause = match push_batch(&engine, &mut captured).await {
             Ok(true) => {
                 *engine.sync_error.lock() = None;
+                failures = 0;
                 continue;
             }
             Ok(false) => Duration::from_millis(500),
             Err(e) => {
                 let text = format!("{e:#}");
-                if engine.sync_error.lock().replace(text.clone()).as_ref() != Some(&text) {
+                // A message can end with the time of the next attempt.
+                let same = |old: &String| old.split(',').next() == text.split(',').next();
+                if !engine.sync_error.lock().replace(text.clone()).as_ref().is_some_and(same) {
                     tracing::warn!("changes cannot be sent, will retry: {text}");
                 }
-                RETRY
+                failures += 1;
+                (RETRY * failures).min(LONGEST_RETRY)
             }
         };
         let _ = tokio::time::timeout(pause, engine.push.notified()).await;
@@ -928,7 +942,7 @@ pub async fn flush(engine: &Engine, timeout: Duration) -> Result<()> {
             if !compared {
                 bail!("the comparison with the restored server is not finished");
             }
-            let reason = engine.sync_error.lock().clone();
+            let reason = engine.storage_problem().or_else(|| engine.sync_error.lock().clone());
             let reason = reason.or_else(|| engine.remote.offline_reason()).unwrap_or_default();
             bail!("{ops} changes and {bytes} bytes are still waiting {reason}");
         }

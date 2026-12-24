@@ -142,6 +142,12 @@ pub async fn run(app: &Arc<App>, force: bool) -> Result<bool> {
 }
 
 async fn make(app: &Arc<App>, keystore: &Keystore, targets: &[String]) -> Result<()> {
+    // A copy of the database is a lot of work for nothing.
+    let blocked = |t: &String| app.store(t).ok()?.outage(ROOT).filter(|p| p.blocked);
+    let paused: Vec<_> = targets.iter().filter_map(blocked).collect();
+    if let Some(first) = paused.first().filter(|_| paused.len() == targets.len()) {
+        bail!("backup not possible: {first}");
+    }
     let dir = &app.config.data_dir;
     let snapshot = TempFile(dir.join("staging").join(format!("backup-{}.db", Id::random())));
     let (source, copy) = (dir.join(DB_FILE), snapshot.0.clone());
@@ -166,6 +172,8 @@ async fn make(app: &Arc<App>, keystore: &Keystore, targets: &[String]) -> Result
     for target in targets {
         let upload = async {
             let store = app.store(target)?;
+            // A copy must not mention data that only this server has.
+            store.send_waiting().await.context("sending waiting data")?;
             let work = Upload {
                 store: &*store,
                 vault: &vault,
@@ -212,7 +220,7 @@ impl Upload<'_> {
         let key = object(self.id, part);
         let packed = zstd::encode_all(data, 3)?;
         let sealed = self.vault.seal(self.cipher, &key, &packed)?;
-        self.store.put(&key, sealed.into()).await
+        self.store.put_through(&key, sealed.into()).await
     }
 
     async fn run(&self, keystore: &Keystore, files: &[(String, PathBuf)]) -> Result<()> {
@@ -223,7 +231,7 @@ impl Upload<'_> {
                 bail!("this place already holds the backup of another Dyskova server");
             }
         }
-        self.store.put(&keystore_key(), keystore.to_json()?.into()).await?;
+        self.store.put_through(&keystore_key(), keystore.to_json()?.into()).await?;
         let (mut entries, mut next) = (Vec::new(), 0u32);
         for (name, path) in files {
             let mut file = std::fs::File::open(path)

@@ -1,5 +1,6 @@
 //! Presents several storages as one.
 
+use super::outage::Paused;
 use super::{SharedStore, Space, Store, total_space};
 use anyhow::{Result, bail};
 use async_trait::async_trait;
@@ -79,6 +80,10 @@ impl Store for UnionStore {
         }
         let mut errors = Vec::new();
         for i in self.order(data.len() as u64).await {
+            if !self.members[i].accepts(key) {
+                errors.extend(self.members[i].outage(key).map(|p| p.to_string()));
+                continue;
+            }
             match self.members[i].put(key, data.clone()).await {
                 Ok(()) => return Ok(()),
                 Err(e) => {
@@ -124,5 +129,34 @@ impl Store for UnionStore {
         }
         // A mirror is full when its smallest member is.
         Ok(spaces.into_iter().flatten().min_by_key(|s| s.free))
+    }
+
+    /// Blocked only when a new object cannot be stored.
+    fn outage(&self, key: &str) -> Option<Paused> {
+        let outages: Vec<_> = self.members.iter().map(|m| m.outage(key)).collect();
+        let blocked = |o: &Option<Paused>| o.as_ref().is_some_and(|p| p.blocked);
+        let stuck = match self.policy {
+            Policy::All => outages.iter().any(blocked),
+            _ => outages.iter().all(blocked),
+        };
+        let found = outages.into_iter().flatten();
+        if stuck {
+            return found.filter(|p| p.blocked).min_by_key(|p| p.wait);
+        }
+        found.last().map(|mut p| {
+            p.blocked = false;
+            p
+        })
+    }
+
+    fn accepts(&self, key: &str) -> bool {
+        match self.policy {
+            Policy::All => self.members.iter().all(|m| m.accepts(key)),
+            _ => self.members.iter().any(|m| m.accepts(key)),
+        }
+    }
+
+    fn try_now(&self) {
+        self.members.iter().for_each(|m| m.try_now());
     }
 }

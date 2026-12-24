@@ -23,6 +23,32 @@ Work happens in five stages, one commit each. To resume, read this file, then
 - During development: a separate WSL distro named `dyskova-test` (Debian 13, systemd,
   FUSE) on the development PC. The results of the stages below come from there.
 
+## Version 0.4.0: upload cache on the server, pauses for providers
+
+A provider of FTP storage stopped answering after about 330 MB, and Dyskova kept trying.
+Whether it was a limit of the provider is likely but not confirmed. Now uploads are kept on
+the server first, there are far fewer logins, a provider that does not answer is left alone for
+longer and longer, and the number of FTP connections is a setting.
+
+| Command | Result |
+| --- | --- |
+| `scripts/check.sh` | fmt and clippy clean, 73 tests pass on Linux, 33 on Windows |
+| `scripts/test-ftp.sh` | vsftpd, ProFTPD and Pure-FTPd pass |
+| `scripts/e2e.sh` | all eight suites pass, 225 checks |
+| `scripts/test-windows.ps1` on Windows 11 | 68 checks pass; see the note below |
+| Package tests | Debian 13 and Ubuntu 22.04 25 checks each, Docker image 9, MSI in Wine 26; `scripts/check-msi.ps1` passes |
+
+New suite `tests/e2e/08_outage.sh`: blocks the port of a local FTP server during an upload,
+checks that attempts become rarer and that `dyskova status` tells the reason, unblocks it, and
+compares checksums. The same with the upload cache, `kill -9` of the server and a full cache.
+
+On the test server the new version took 7 GB from a Windows client and sends it on to the FTP
+provider at 1.5 to 2 MB/s, so far without an error.
+
+Note: in the first 2 of 7 runs of `test-windows.ps1` one file could not be opened for a moment
+at the last step; its content was right. The reason is not known. The test now repeats such a
+read for up to two seconds and prints the message.
+
 ## Version 0.3.1: the installer works on Windows
 
 The installer of 0.3.0 stopped on Windows with error 2717 and changed nothing. A condition

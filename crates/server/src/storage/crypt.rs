@@ -1,5 +1,6 @@
 //! Encrypts the contents and names of all objects before they leave the server.
 
+use super::outage::Paused;
 use super::{SharedStore, Space, Store, check_key};
 use crate::config::Settings;
 use crate::vault::Vault;
@@ -85,6 +86,18 @@ impl Store for CryptStore {
 
     async fn space(&self) -> Result<Option<Space>> {
         self.inner.space().await
+    }
+
+    fn outage(&self, key: &str) -> Option<Paused> {
+        self.inner.outage(key)
+    }
+
+    fn accepts(&self, key: &str) -> bool {
+        self.inner.accepts(key)
+    }
+
+    fn try_now(&self) {
+        self.inner.try_now();
     }
 }
 

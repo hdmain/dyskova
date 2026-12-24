@@ -43,6 +43,7 @@ step "write, evict and read back"
 random_file "$WORK/noise" $((25 * MIB + 77))
 for k in $FTP_KINDS; do cp "$WORK/noise" "$WORK/mnt-a-$k/visible-name"; echo "recognisable plain text" >"$WORK/mnt-a-$k/text"; done
 cli a flush --timeout 90 >/dev/null; cli a drop-cache >/dev/null
+wait_for 60 "everything arrives at the providers" nothing_spooled
 for k in $FTP_KINDS; do
     cmp "$WORK/noise" "$WORK/mnt-a-$k/visible-name" || fail "the file differs on $k"
     srv disk check "d-$k" --read | grep -q ", 0 bad," || fail "damaged chunks on $k"
@@ -56,11 +57,12 @@ step "faults"
 for k in $FTP_KINDS; do docker pause "dyskova-e2e-$k-$(ftp_port "$k")" >/dev/null; done
 random_file "$WORK/late" $((9 * MIB))
 for k in $FTP_KINDS; do cp "$WORK/late" "$WORK/mnt-a-$k/late"; done
-sleep 2
-[ "$(cli a status --json | jq '[.[].stats.pending_bytes] | min')" -gt 0 ] || fail "confirmed without a server"
+cli a flush --timeout 30 >/dev/null || fail "uploads wait for the provider"
+[ "$(spooled)" -ge $((3 * $(wc -w <<<"$FTP_KINDS"))) ] || fail "the server did not keep the uploads"
 stop_server -KILL
 for k in $FTP_KINDS; do docker unpause "dyskova-e2e-$k-$(ftp_port "$k")" >/dev/null; done
 start_server
+wait_for 60 "waiting uploads arrive at the providers" nothing_spooled
 cli a flush --timeout 90 >/dev/null; cli a drop-cache >/dev/null
 for k in $FTP_KINDS; do cmp "$WORK/late" "$WORK/mnt-a-$k/late" || fail "the late file differs on $k"; done
 ok "uploads survive kill -9 and an outage of the FTP servers"

@@ -3,6 +3,7 @@
 use crate::app::App;
 use crate::auth::{self, Device};
 use crate::config::Settings;
+use crate::storage::outage::Paused;
 use crate::{chunks, meta};
 use anyhow::{Context, Result};
 use dyskova_common::frame::{MAX_FRAME, read_data, read_msg_opt, write_data, write_msg};
@@ -381,7 +382,9 @@ async fn push_ops(
         let mut result = attempt(shared.clone(), name.clone()).await?;
         if let (OpResult::MissingChunks(missing), Op::Commit { .. }) = (&result, &shared.op) {
             if let Err(e) = chunks::adopt(app, disk, missing, id).await {
-                result = OpResult::Retry(format!("the storage is unavailable: {e:#}"));
+                let why = missing.first().and_then(|h| paused(app, disk, *h));
+                let why = why.map_or_else(|| format!("{e:#}"), |p| p.short());
+                result = OpResult::Retry(format!("the storage is unavailable: {why}"));
             } else {
                 result = attempt(shared, name).await?;
             }
@@ -395,6 +398,11 @@ async fn push_ops(
     let seq = app.db.run(move |c| meta::disk_seq(c, disk)).await?;
     app.announce(disk, seq);
     Ok(Response::OpResults(results))
+}
+
+/// Whether the storage of a disk is known not to work.
+fn paused(app: &App, disk: Id, hash: ChunkHash) -> Option<Paused> {
+    app.store_for_disk(disk).ok()?.outage(&chunks::object_key(disk, hash))
 }
 
 async fn send_chunk(
@@ -411,8 +419,13 @@ async fn send_chunk(
     let data = match chunks::load(app, disk, hash).await {
         Ok(d) => d,
         Err(e) => {
-            tracing::error!("cannot read chunk {hash}: {e:#}");
-            let e = error(ErrorCode::Unavailable, "the storage cannot deliver this chunk");
+            let e = match paused(app, disk, hash) {
+                Some(paused) => error(ErrorCode::Unavailable, paused.short()),
+                None => {
+                    tracing::error!("cannot read chunk {hash}: {e:#}");
+                    error(ErrorCode::Unavailable, "the storage cannot deliver this chunk")
+                }
+            };
             return Ok(write_msg(stream, &e).await?);
         }
     };
@@ -456,6 +469,14 @@ async fn receive_chunk(
         return Ok(write_msg(stream, &Response::ChunkStored).await?);
     }
 
+    // Nobody should send data that cannot be stored now.
+    if !app.store_for_disk(disk)?.accepts(&chunks::object_key(disk, hash))
+        && let Some(paused) = paused(app, disk, hash)
+    {
+        let e = error(ErrorCode::Unavailable, paused.short());
+        return Ok(write_msg(stream, &e).await?);
+    }
+
     // The partial file outlives a broken connection and a server restart.
     let path = chunks::staging_path(app, disk, hash);
     let mut data = tokio::fs::read(&path).await.unwrap_or_default();
@@ -487,8 +508,14 @@ async fn receive_chunk(
         }
         Err(e) => {
             // The staged copy stays, so the client does not have to send it again.
-            tracing::error!("cannot store chunk {hash}: {e:#}");
-            error(ErrorCode::Unavailable, "the storage did not accept the chunk")
+            match paused(app, disk, hash) {
+                // It was already logged once for all requests.
+                Some(paused) => error(ErrorCode::Unavailable, paused.short()),
+                None => {
+                    tracing::error!("cannot store chunk {hash}: {e:#}");
+                    error(ErrorCode::Unavailable, "the storage did not accept the chunk")
+                }
+            }
         }
     };
     Ok(write_msg(stream, &response).await?)

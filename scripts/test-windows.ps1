@@ -63,8 +63,14 @@ function Wait-For([scriptblock] $what, [int] $seconds = 30) {
     }
     return $false
 }
-function Hash([string] $path) {
-    try { (Get-FileHash $path -ErrorAction Stop).Hash } catch { "ERROR $_" }
+function Hash([string] $path, [int] $attempts = 10) {
+    # A file can be locked for a moment while it changes, or by a virus scanner.
+    foreach ($attempt in 1..$attempts) {
+        try { return (Get-FileHash $path -ErrorAction Stop).Hash } catch { $why = "ERROR $_" }
+        "  note: attempt $attempt, $why" | Out-Host
+        Start-Sleep -Milliseconds 200
+    }
+    $why
 }
 $random = [Random]::new(7)
 function New-Data([string] $path, [int] $size) {
@@ -297,7 +303,7 @@ try {
         $null = Wait-For { Test-Path "$A\stays.txt" }
         cmd /c $StopServer
         $clock = [Diagnostics.Stopwatch]::StartNew()
-        $result = Hash "$B\space-5.bin"
+        $result = Hash "$B\space-5.bin" 1
         Check 'opening an online file fails instead of hanging' ($result -match 'ERROR' -and `
             $clock.Elapsed.TotalSeconds -lt 60) "$result after $($clock.Elapsed)"
         Check 'local files work' ([IO.File]::ReadAllText("$B\stays.txt") -eq 'local')
@@ -382,7 +388,7 @@ try {
     $null = Wait-For { (Get-ChildItem $B -Recurse).Count -ge (Get-ChildItem $A -Recurse).Count }
     Check-Same 'adding it again deletes nothing'
     Check 'all files are still there' (-not (Compare-Object @($before) @(List $A -content) | `
-        Where-Object SideIndicator -eq '<=')) (Compare-Object @($before) @(List $A -content) | Out-String)
+        Where-Object SideIndicator -eq '<=')) (Compare-Object @($before) @(List $A -content) | Out-String -Width 1000)
 
     Step 'removing the program and installing it again'
     Stop-Client $B
@@ -393,8 +399,9 @@ try {
     Start-Client $B
     $null = Wait-For { (Get-ChildItem $B -Recurse).Count -ge (Get-ChildItem $A -Recurse).Count }
     Check-Same 'it continues with the same folder'
+    $after = Compare-Object @($before) @(List $A -content)
     Check 'nothing is missing and the change was sent' ((Test-Path "$A\last-change.txt") -and `
-        -not (Compare-Object @($before) @(List $A -content) | Where-Object SideIndicator -eq '<=')) (List $A)
+        -not ($after | Where-Object SideIndicator -eq '<=')) ($after | Out-String -Width 1000)
 } catch {
     "  FAILED: $_ $($_.ScriptStackTrace)"
     $script:failed++

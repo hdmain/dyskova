@@ -3,6 +3,7 @@
 //! The FTP service of OpenDAL is not used: it takes every refused read for a
 //! missing file, opens up to 64 connections and leaves interrupted uploads behind.
 
+use super::outage::{Outage, Paused};
 use super::{Space, Store, check_key, remote::parse_endpoint};
 use anyhow::{Result, anyhow, bail};
 use async_trait::async_trait;
@@ -10,12 +11,12 @@ use bytes::Bytes;
 use dyskova_common::{ids::Id, now_secs};
 use futures::{StreamExt, TryStreamExt, stream};
 use parking_lot::Mutex;
-use rustls::ClientConfig;
 use rustls::NamedGroup;
 use rustls::client::{
     ClientSessionStore, Resumption, Tls12ClientSessionValue, Tls13ClientSessionValue,
 };
 use rustls::pki_types::ServerName;
+use rustls::{ClientConfig, SupportedProtocolVersion};
 use rustls_platform_verifier::BuilderVerifierExt;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -28,13 +29,13 @@ use tokio::net::TcpStream;
 use tokio::sync::Semaphore;
 use tokio::time::{Instant, sleep, timeout};
 
-/// Many providers accept only eight or ten connections.
-const CONNECTIONS: usize = 4;
 const ATTEMPTS: u32 = 3;
+/// Of connecting, before all requests pause.
+const CONNECT_ATTEMPTS: u32 = 2;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const TIMEOUT: Duration = Duration::from_secs(120);
 /// Unused connections are closed soon, because others may need the place.
-const IDLE: Duration = Duration::from_secs(10);
+const IDLE: Duration = Duration::from_secs(30);
 /// How often to ask again when the server has too many connections.
 const BUSY_ATTEMPTS: u32 = 15;
 const BUSY_DELAY: Duration = Duration::from_secs(2);
@@ -50,9 +51,16 @@ pub struct FtpStore {
     folder: String,
     username: String,
     password: String,
-    /// `None` only for a server on this machine.
-    tls: Option<ClientConfig>,
+    /// `None` only for a server on this machine. The first one allows only TLS 1.2,
+    /// because data connections can resume such a session any number of times. A TLS 1.3
+    /// session is used up after one or two uploads, and then a new login is necessary.
+    /// Providers count logins.
+    tls: Option<[ClientConfig; 2]>,
+    /// Set when the server does not want TLS 1.2.
+    only_new_tls: AtomicBool,
+    connections: usize,
     limit: Semaphore,
+    outage: Outage,
     idle: Arc<Mutex<Vec<Idle>>>,
     /// Folders known to exist.
     folders: Mutex<HashSet<String>>,
@@ -82,16 +90,24 @@ pub fn check(endpoint: &str, folder: &str, username: &str, password: &str) -> Re
 }
 
 impl FtpStore {
-    pub fn new(endpoint: &str, folder: &str, username: &str, password: &str) -> Result<Self> {
+    pub fn new(
+        endpoint: &str,
+        folder: &str,
+        username: &str,
+        password: &str,
+        connections: usize,
+    ) -> Result<Self> {
         check(endpoint, folder, username, password)?;
         let (secure, host, port) = parse(endpoint)?;
         let tls = if secure {
             let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-            let config = ClientConfig::builder_with_provider(provider)
-                .with_safe_default_protocol_versions()?
-                .with_platform_verifier()?
-                .with_no_client_auth();
-            Some(config)
+            let config = |versions: &[&'static SupportedProtocolVersion]| -> Result<_> {
+                Ok(ClientConfig::builder_with_provider(provider.clone())
+                    .with_protocol_versions(versions)?
+                    .with_platform_verifier()?
+                    .with_no_client_auth())
+            };
+            Some([config(&[&rustls::version::TLS12])?, config(rustls::ALL_VERSIONS)?])
         } else {
             None
         };
@@ -102,7 +118,10 @@ impl FtpStore {
             username: username.to_owned(),
             password: password.to_owned(),
             tls,
-            limit: Semaphore::new(CONNECTIONS),
+            only_new_tls: AtomicBool::new(false),
+            connections,
+            limit: Semaphore::new(connections),
+            outage: Outage::new("the FTP server"),
             idle: Arc::default(),
             folders: Mutex::default(),
             cleaned: AtomicBool::new(false),
@@ -117,7 +136,8 @@ impl FtpStore {
         let peer = tcp.peer_addr().map_err(FtpError::ConnectionError)?;
         let mut ftp = match &self.tls {
             None => Ftp::connect_with_stream(tcp).await?,
-            Some(config) => {
+            Some(configs) => {
+                let config = &configs[usize::from(self.only_new_tls.load(Ordering::Relaxed))];
                 // Servers want data connections to resume the TLS session of their own
                 // control connection, so sessions are not shared between connections.
                 let mut config = config.clone();
@@ -155,16 +175,21 @@ impl FtpStore {
 
     /// Runs `work` with a connection, again on another one after a failure that can
     /// pass. A connection is only used again after a success, because replies could
-    /// be left over otherwise.
+    /// be left over otherwise. When the server does not answer, all requests pause.
     async fn run<T, F>(&self, work: impl Fn(Ftp) -> F) -> Result<T, Failure>
     where
         F: Future<Output = FtpResult<(Ftp, T)>>,
     {
         let _permit = self.limit.acquire().await.map_err(|e| Failure::Other(e.into()))?;
+        let pass = self.outage.enter().map_err(|p| Failure::Other(p.into()))?;
         let (mut attempt, mut busy) = (1, 0);
         loop {
+            if let Some(paused) = pass.stopped() {
+                return Err(Failure::Other(paused.into()));
+            }
             let old = self.idle.lock().pop();
             let fresh = old.is_none();
+            let mut connected = !fresh;
             let once = async {
                 let (session, ftp) = match old {
                     Some((_, session, ftp)) => (session, ftp),
@@ -172,6 +197,7 @@ impl FtpStore {
                         .await
                         .map_err(|e| FtpError::ConnectionError(e.into()))??,
                 };
+                connected = true;
                 let (ftp, result) = work(ftp).await?;
                 Ok::<_, FtpError>((session, ftp, result))
             };
@@ -180,26 +206,55 @@ impl FtpStore {
                     if session.is_usable() {
                         self.keep(session, ftp);
                     }
+                    pass.works();
                     return Ok(result);
                 }
-                Ok(Err(e)) if refused(&e) => return Err(Failure::Refused(self.explain(e))),
-                Ok(Err(e)) if fresh && is_full(&e) && busy < BUSY_ATTEMPTS => {
-                    busy += 1;
-                    sleep(BUSY_DELAY).await;
-                    continue;
-                }
-                Ok(Err(e)) => self.explain(e),
-                Err(_) => anyhow!("the FTP server {} did not answer in time", self.host),
+                Ok(Err(e)) => e,
+                Err(e) => FtpError::ConnectionError(e.into()),
             };
-            // The server may just have closed an idle connection.
-            tracing::debug!("{error:#}; trying again");
-            if fresh {
-                if attempt == ATTEMPTS {
-                    return Err(Failure::Other(error));
-                }
-                sleep(Duration::from_millis(300) * attempt * attempt).await;
-                attempt += 1;
+            if connected && refused(&error) {
+                pass.works();
+                return Err(Failure::Refused(self.explain(error)));
             }
+            if fresh && is_full(&error) && busy < BUSY_ATTEMPTS {
+                busy += 1;
+                sleep(BUSY_DELAY).await;
+                continue;
+            }
+            if fresh
+                && !connected
+                && old_tls_refused(&error)
+                && !self.only_new_tls.swap(true, Ordering::Relaxed)
+            {
+                continue;
+            }
+            // The server may just have closed an idle connection.
+            tracing::debug!("{error}; trying again");
+            if !fresh {
+                continue;
+            }
+            // A server that cannot be reached is left alone soon. One that refuses the
+            // account would only lock it after more attempts.
+            let last = pass.probe
+                || refused(&error)
+                || attempt == if connected { ATTEMPTS } else { CONNECT_ATTEMPTS };
+            if last {
+                let answered = matches!(&error, FtpError::UnexpectedResponse(_));
+                let problem = match answered {
+                    true if connected && !is_full(&error) => {
+                        pass.works();
+                        return Err(Failure::Other(self.explain(error)));
+                    }
+                    true => "refuses the connection",
+                    false => "is not answering",
+                };
+                // They most likely do not work either, and must not hide the problem.
+                self.idle.lock().clear();
+                let paused = pass.failed(problem, format!("{:#}", self.explain(error)));
+                return Err(Failure::Other(paused.into()));
+            }
+            sleep(Duration::from_millis(300) * attempt * attempt).await;
+            attempt += 1;
         }
     }
 
@@ -333,6 +388,11 @@ impl From<Failure> for anyhow::Error {
 fn refused(e: &FtpError) -> bool {
     // The library does not know every code, but the text starts with it.
     matches!(e, FtpError::UnexpectedResponse(r) if r.body.first() == Some(&b'5'))
+}
+
+/// Whether the server does not support TLS 1.2.
+fn old_tls_refused(e: &FtpError) -> bool {
+    e.to_string().to_lowercase().contains("protocolversion")
 }
 
 /// Whether the server has too many connections, or closes this one.
@@ -503,8 +563,11 @@ impl Store for FtpStore {
         };
         let (mut folders, mut out) = (vec![prefix.to_owned()], Vec::new());
         while !folders.is_empty() {
-            let level: Vec<_> =
-                stream::iter(folders).map(read).buffer_unordered(CONNECTIONS).try_collect().await?;
+            let level: Vec<_> = stream::iter(folders)
+                .map(read)
+                .buffer_unordered(self.connections)
+                .try_collect()
+                .await?;
             folders = Vec::new();
             for (is_folder, path) in level.into_iter().flatten() {
                 match is_folder {
@@ -520,6 +583,14 @@ impl Store for FtpStore {
 
     async fn space(&self) -> Result<Option<Space>> {
         Ok(None)
+    }
+
+    fn outage(&self, _: &str) -> Option<Paused> {
+        self.outage.now()
+    }
+
+    fn try_now(&self) {
+        self.outage.try_now();
     }
 }
 
@@ -574,11 +645,17 @@ mod tests {
 
     async fn exercise(kind: &str, files: &Path, config: &str) {
         let config = serde_json::from_str(config).unwrap();
-        let crate::storage::StorageConfig::Ftp { endpoint, folder, username, password } = config
+        let crate::storage::StorageConfig::Ftp {
+            endpoint,
+            folder,
+            username,
+            password,
+            connections,
+        } = config
         else {
             panic!("not an FTP storage")
         };
-        let store = FtpStore::new(&endpoint, &folder, &username, &password).unwrap();
+        let store = FtpStore::new(&endpoint, &folder, &username, &password, connections).unwrap();
         let store = Arc::new(store);
         let files = files.join(&folder);
         assert!(store.get("data/none").await.unwrap().is_none(), "{kind}: missing folder");
@@ -635,6 +712,35 @@ mod tests {
         store.delete("data/aa/again").await.unwrap();
         assert!(store.get("data/aa/again").await.unwrap().is_none());
         println!("{kind}: ok");
+    }
+
+    /// A server that accepts connections but says nothing, or is not there at all.
+    #[tokio::test]
+    async fn a_dead_server_is_asked_rarely() {
+        use std::sync::atomic::AtomicUsize;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("ftp://{}", listener.local_addr().unwrap());
+        let seen = Arc::new(AtomicUsize::new(0));
+        let count = seen.clone();
+        let server = tokio::spawn(async move {
+            // Every connection ends at once.
+            while let Ok((stream, _)) = listener.accept().await {
+                count.fetch_add(1, Ordering::Relaxed);
+                drop(stream);
+            }
+        });
+        let store = FtpStore::new(&address, "", "me", "pw", 4).unwrap();
+        let get = || async { store.get("a").await.unwrap_err().to_string() };
+        let all = futures::future::join_all((0..50).map(|_| get())).await;
+        assert!(all.iter().all(|e| e.contains("the FTP server is not answering")), "{all:?}");
+        let first = seen.load(Ordering::Relaxed);
+        assert!(first <= 8, "{first} connections");
+        futures::future::join_all((0..50).map(|_| get())).await;
+        assert_eq!(seen.load(Ordering::Relaxed), first, "no attempts during the pause");
+        store.try_now();
+        futures::future::join_all((0..50).map(|_| get())).await;
+        assert_eq!(seen.load(Ordering::Relaxed), first + 1, "one attempt after it");
+        server.abort();
     }
 
     /// Started by `scripts/test-ftp.sh`.

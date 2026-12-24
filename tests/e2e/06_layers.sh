@@ -21,6 +21,7 @@ start_server
 SECRET="$(password)"
 password | srv user add ann --admin >/dev/null
 echo "$SECRET" | srv keys init >/dev/null
+srv settings upload_cache=0 >/dev/null # This suite is about the way to the provider.
 wait_for 20 "WebDAV server is running" curl -sf -u "me:$DAV_PW" "http://127.0.0.1:$DAV_PORT/"
 
 add() { # name json

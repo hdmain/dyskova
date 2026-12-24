@@ -2,6 +2,7 @@
 
 use crate::config::{Config, Settings};
 use crate::db::{self, Db};
+use crate::storage::spool::{SpoolStore, Spools};
 use crate::storage::{self, BuildContext, SharedStore};
 use crate::vault::{Keystore, Secret, Vault};
 use anyhow::{Context, Result, bail};
@@ -54,6 +55,7 @@ pub struct App {
     pub download: Limiter,
     vault: Mutex<Option<Arc<Vault>>>,
     stores: Mutex<Stores>,
+    pub spools: Arc<Spools>,
     /// Only one metadata backup runs at a time.
     pub backup_lock: tokio::sync::Mutex<()>,
     seqs: Mutex<HashMap<Id, watch::Sender<u64>>>,
@@ -145,6 +147,7 @@ impl App {
             settings: watch::Sender::new(Arc::new(settings)),
             vault: Mutex::new(vault),
             stores: Mutex::default(),
+            spools: Arc::new(Spools::open(dir)?),
             backup_lock: tokio::sync::Mutex::default(),
             seqs: Mutex::default(),
             locks: Mutex::default(),
@@ -298,7 +301,11 @@ impl App {
         })?;
         let open = |below: &str| self.store(below);
         let context = BuildContext { vault, settings: self.settings.subscribe(), open: &open };
-        let store = storage::build(&config, &context)?;
+        let mut store = storage::build(&config, &context)?;
+        if config.is_external() {
+            let (shared, settings) = (self.spools.clone(), self.settings.subscribe());
+            store = Arc::new(SpoolStore::new(name, store, config.parallel(), shared, settings)?);
+        }
         let mut stores = self.stores.lock();
         if stores.version == version {
             stores.open.insert(name.to_owned(), store.clone());
@@ -306,9 +313,12 @@ impl App {
         Ok(store)
     }
 
-    /// Builds a storage that is not saved yet, to try it out.
+    /// Builds a storage to try it out, without the upload cache.
     pub fn build_store(&self, config: &storage::StorageConfig) -> Result<SharedStore> {
-        let open = |below: &str| self.store(below);
+        let open = |below: &str| {
+            let vault = self.vault_opt()?;
+            self.build_store(&self.db.read(|c| storage::load(c, vault.as_deref(), below))?)
+        };
         let vault = self.vault_opt()?;
         storage::build(
             config,

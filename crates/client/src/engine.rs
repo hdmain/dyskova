@@ -1,5 +1,6 @@
 //! File operations of one virtual disk, independent of FUSE and Windows.
 
+use crate::backoff::Backoff;
 use crate::error::{FsError, FsResult};
 use crate::remote::{Remote, ServerError};
 use crate::store::{
@@ -122,6 +123,9 @@ pub struct Engine {
     /// A writer waits for space, so seal chunks as early as possible.
     pub pressure: AtomicBool,
     pub sync_error: Mutex<Option<String>>,
+    /// Problems of the storage behind the server.
+    pub uploads: Backoff,
+    pub reads: Backoff,
     files: Mutex<HashMap<i64, Arc<FileState>>>,
     handles: Mutex<HashMap<u64, Handle>>,
     next_handle: AtomicU64,
@@ -136,6 +140,12 @@ pub struct Engine {
 pub struct Space {
     pub total: u64,
     pub used: u64,
+}
+
+/// The message of the server when its storage does not work.
+fn unavailable(e: &anyhow::Error) -> Option<String> {
+    let e = e.downcast_ref::<ServerError>()?;
+    (e.code == ErrorCode::Unavailable).then(|| e.message.clone())
 }
 
 /// Cache space claimed for a write; what is left over is given back.
@@ -206,6 +216,8 @@ impl Engine {
             freed: Notify::new(),
             pressure: AtomicBool::new(false),
             sync_error: Mutex::default(),
+            uploads: Backoff::default(),
+            reads: Backoff::default(),
             files: Mutex::default(),
             handles: Mutex::default(),
             next_handle: AtomicU64::new(1),
@@ -737,6 +749,25 @@ impl Engine {
         shared
     }
 
+    /// Uploads a chunk and remembers whether the storage of the server works.
+    pub async fn put_chunk(&self, hash: ChunkHash, data: &[u8]) -> anyhow::Result<()> {
+        let result = self.remote.put_chunk(self.disk, hash, data).await;
+        match &result {
+            Ok(()) => self.uploads.works(),
+            Err(e) => {
+                if let Some(reason) = unavailable(e) {
+                    self.uploads.failed(reason);
+                }
+            }
+        }
+        result
+    }
+
+    /// Why data does not get to or from the storage of the server.
+    pub fn storage_problem(&self) -> Option<String> {
+        self.uploads.problem().or_else(|| self.reads.recent(Duration::from_secs(60)))
+    }
+
     async fn download(&self, hash: ChunkHash) -> FsResult<Bytes> {
         let _permit = self.downloads.acquire().await.map_err(|e| FsError::Io(e.to_string()))?;
         // An earlier download may have finished while this one was queued.
@@ -762,7 +793,10 @@ impl Engine {
         loop {
             attempt += 1;
             let error = match self.remote.get_chunk(self.disk, hash, &mut data).await {
-                Ok(()) if heavy(|| ChunkHash::of(&data)) == hash => break,
+                Ok(()) if heavy(|| ChunkHash::of(&data)) == hash => {
+                    self.reads.works();
+                    break;
+                }
                 Ok(()) => {
                     data.clear();
                     anyhow::anyhow!("a downloaded chunk had a wrong checksum")
@@ -776,7 +810,13 @@ impl Engine {
                 let _ = std::fs::remove_file(&partial);
                 return Err(FsError::Io(format!("{error:#}")));
             }
-            if attempt >= DOWNLOAD_ATTEMPTS || self.stop.is_cancelled() {
+            let reason = unavailable(&error);
+            // The server tried it several times already.
+            let last = reason.is_some() || attempt >= DOWNLOAD_ATTEMPTS;
+            if let Some(reason) = reason {
+                self.reads.failed(reason);
+            }
+            if last || self.stop.is_cancelled() {
                 // Continue here next time, even after a restart.
                 if !data.is_empty() {
                     let _ = std::fs::write(&partial, &data);

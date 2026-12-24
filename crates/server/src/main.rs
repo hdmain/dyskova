@@ -586,6 +586,7 @@ async fn serve(app: Arc<App>) -> Result<()> {
             }
         }
     });
+    tokio::spawn(storage::spool::run(app.clone()));
     let control = control::serve(app.clone());
     tokio::spawn(async move {
         if let Err(e) = control.await {

@@ -254,7 +254,9 @@ impl Daemon {
                     mountpoint: d.config.mountpoint.clone(),
                     mounted: d.mounted.as_ref().is_some_and(frontend::Mounted::alive),
                     online: offline.is_none(),
-                    problem: offline.or_else(|| d.engine.sync_error.lock().clone()),
+                    problem: offline
+                        .or_else(|| d.engine.storage_problem())
+                        .or_else(|| d.engine.sync_error.lock().clone()),
                     virtual_size: space.total,
                     used: space.used,
                     receiving,

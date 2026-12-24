@@ -3,6 +3,7 @@
 //! Objects start with one byte: 0 means the data follows as it is, 1 that it
 //! follows compressed.
 
+use super::outage::Paused;
 use super::{SharedStore, Space, Store};
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
@@ -65,5 +66,17 @@ impl Store for CompressStore {
 
     async fn space(&self) -> Result<Option<Space>> {
         self.inner.space().await
+    }
+
+    fn outage(&self, key: &str) -> Option<Paused> {
+        self.inner.outage(key)
+    }
+
+    fn accepts(&self, key: &str) -> bool {
+        self.inner.accepts(key)
+    }
+
+    fn try_now(&self) {
+        self.inner.try_now();
     }
 }

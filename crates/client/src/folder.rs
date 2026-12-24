@@ -183,6 +183,13 @@ struct Upload {
     not_before: Instant,
 }
 
+/// State of the file (its change number) and the chunks of it that the server has.
+#[derive(Clone, Default)]
+struct Parts {
+    usn: i64,
+    chunks: HashMap<u64, ChunkHash>,
+}
+
 struct Folder {
     engine: Arc<Engine>,
     root: PathBuf,
@@ -198,6 +205,8 @@ struct Folder {
     events: Mutex<Option<(Instant, Instant)>>,
     wake: Notify,
     uploads: Mutex<HashMap<u64, Upload>>,
+    /// What unfinished uploads sent, so a large file is not read again and again.
+    parts: Mutex<HashMap<u64, Parts>>,
     sending: Semaphore,
     /// Bytes of the running uploads that the server has already.
     sent: AtomicU64,
@@ -289,6 +298,7 @@ pub fn mount(engine: &Arc<Engine>, config: &MountConfig) -> Result<Mounted> {
         events: Mutex::default(),
         wake: Notify::new(),
         uploads: Mutex::default(),
+        parts: Mutex::default(),
         sending: Semaphore::new(CHUNKS_IN_MEMORY),
         sent: AtomicU64::new(0),
         turn: tokio::sync::Mutex::new(()),
@@ -365,7 +375,8 @@ impl Waiter {
                 return Ok(());
             }
             if Instant::now() > deadline {
-                let why = f.engine.remote.offline_reason().unwrap_or_default();
+                let why = f.engine.remote.offline_reason();
+                let why = why.or_else(|| f.engine.storage_problem()).unwrap_or_default();
                 bail!("{files} files are still waiting or in use {why}");
             }
             f.wake.notify_one();
@@ -1185,12 +1196,16 @@ impl Folder {
     // ----- sending content -----------------------------------------------------------------
 
     fn start_uploads(self: &Arc<Self>) {
+        if self.engine.uploads.wait().is_some() {
+            return;
+        }
+        // One file finds out whether the storage works again.
+        let files = if self.engine.uploads.problem().is_some() { 1 } else { FILES_AT_ONCE };
         let now = Instant::now();
         let mut start = Vec::new();
         {
             let mut uploads = self.uploads.lock();
-            let mut free =
-                FILES_AT_ONCE.saturating_sub(uploads.values().filter(|u| u.running).count());
+            let mut free = files.saturating_sub(uploads.values().filter(|u| u.running).count());
             for (id, u) in uploads.iter_mut() {
                 if free > 0 && !u.running && u.not_before <= now {
                     u.running = true;
@@ -1254,6 +1269,11 @@ impl Folder {
             }
             _ => HashSet::new(),
         };
+        let mut parts = self.parts.lock().remove(&id).unwrap_or_default();
+        if force || parts.usn != before {
+            parts = Parts { usn: before, chunks: HashMap::new() };
+        }
+        let parts = &Mutex::new(parts);
         let source = Arc::new(Mutex::new(File::open(&full)?));
         let known = &known;
         let chunks: ChunkList = stream::iter(0..size.div_ceil(CHUNK))
@@ -1262,6 +1282,12 @@ impl Folder {
                 async move {
                     let _permit = self.sending.acquire().await?;
                     let len = (size - idx * CHUNK).min(CHUNK);
+                    let done = parts.lock().chunks.get(&idx).copied();
+                    if let Some(hash) = done {
+                        counted.fetch_add(len, Relaxed);
+                        self.sent.fetch_add(len, Relaxed);
+                        return Ok(Some(hash));
+                    }
                     let (hash, data) = tokio::task::block_in_place(|| -> Result<_> {
                         use std::os::windows::fs::FileExt;
                         let mut data = vec![0; len as usize];
@@ -1276,9 +1302,10 @@ impl Folder {
                         Ok((ChunkHash::of(&data), data))
                     })?;
                     if !known.contains(&hash) {
-                        self.engine.remote.put_chunk(self.engine.disk, hash, &data).await?;
+                        self.engine.put_chunk(hash, &data).await?;
                         self.engine.counters.uploaded.fetch_add(len, Relaxed);
                     }
+                    parts.lock().chunks.insert(idx, hash);
                     counted.fetch_add(len, Relaxed);
                     self.sent.fetch_add(len, Relaxed);
                     self.report()?;
@@ -1287,7 +1314,10 @@ impl Folder {
             })
             .buffered(CHUNKS_AT_ONCE)
             .try_collect()
-            .await?;
+            .await
+            .inspect_err(|_| {
+                self.parts.lock().insert(id, parts.lock().clone());
+            })?;
         drop(source);
         let _turn = self.turn.lock().await;
         tokio::task::block_in_place(|| self.commit(id, before, &chunks))
@@ -1762,7 +1792,7 @@ impl Folder {
 
     /// Downloads files that should always be here.
     fn keep(self: &Arc<Self>) -> Result<()> {
-        if self.engine.remote.offline_reason().is_some() {
+        if self.engine.remote.offline_reason().is_some() || self.engine.reads.wait().is_some() {
             return Ok(());
         }
         for row in self.db(|d| d.wanted())? {

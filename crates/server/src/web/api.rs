@@ -467,17 +467,18 @@ async fn storage_rows(web: &Shared) -> Result<Vec<Value>> {
     })?;
     let mut out = Vec::new();
     for (name, kind, config, disks, for_disks) in list {
-        let space = match app.store(&name) {
-            Ok(store) => store.space().await,
-            Err(e) => Err(e),
+        let (space, outage) = match app.store(&name) {
+            Ok(store) => (store.space().await, store.outage("")),
+            Err(e) => (Err(e), None),
         };
         let (space, error) = match space {
             Ok(s) => (s, None),
             Err(e) => (None, Some(format!("{e:#}"))),
         };
+        let error = outage.map(|p| p.to_string()).or(error);
         out.push(json!({
             "name": name, "kind": kind, "disks": disks, "for_disks": for_disks, "space": space,
-            "error": error, "config": config.ok().map(|c| c.redacted()),
+            "waiting": app.spools.waiting(&name), "error": error, "config": config.ok().map(|c| c.redacted()),
         }));
     }
     Ok(out)
@@ -540,7 +541,15 @@ async fn delete_storage(
 
 async fn test_storage(State(web): State<Shared>, _: Admin, Path(name): Path<String>) -> ApiResult {
     let start = std::time::Instant::now();
-    let result = async { storage::probe(&*web.app.store(&name)?).await }.await;
+    let result = async {
+        let vault = web.app.vault_opt()?;
+        let config = web.app.db.read(|c| storage::load(c, vault.as_deref(), &name))?;
+        storage::probe(&*web.app.build_store(&config)?).await?;
+        // It works, so nothing has to wait any longer.
+        web.app.store(&name)?.try_now();
+        anyhow::Ok(())
+    }
+    .await;
     let error = result.err().map(|e| format!("{e:#}"));
     Ok(Json(json!({ "error": error, "ms": start.elapsed().as_millis() as u64 })))
 }

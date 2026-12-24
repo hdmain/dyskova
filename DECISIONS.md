@@ -77,6 +77,34 @@
   of the server, only that it arrived.
 - **Google Drive uses an OAuth client of the user.** Dyskova ships no shared client.
 
+- **FTP prefers TLS 1.2.** Servers want data connections to resume the TLS session of the
+  login. A TLS 1.3 session is used up after one or two uploads, so there was a new login for
+  every one or two chunks, and providers limit those. A TLS 1.2 session can be resumed any
+  number of times: 15 chunks now need 3 logins, one per connection. TLS 1.3 is used when the
+  server refuses 1.2. The rule "TLS 1.3 only" is about transfers between devices and server.
+- **A provider that does not answer pauses as a whole**, not every chunk for itself: 5 seconds,
+  doubled up to 5 minutes, a little random. A single request then tries first. A refused login
+  pauses at once, because more attempts could lock the account. Refused commands do not pause,
+  since the server does answer. This applies to FTP, S3, WebDAV and Google Drive. It is kept
+  per storage, so two storages on the same host pause separately.
+- **The reason travels in existing error messages**, so older clients work with it.
+- **The retry layer of OpenDAL is not used.** It marks every error as repeated without
+  success, even "not found", so an outage could not be told apart.
+
+## Upload cache
+
+- **An upload counts as confirmed when it is safely on the disk of the server** (written and
+  synced), not at the provider. The user asked for this. The price: if that disk dies first, the
+  data is lost although the device may have removed it from its own cache. `upload_cache=0`
+  gives the old behaviour.
+- **It lies below all layers**, directly above each provider, so it only holds encrypted
+  objects, and every part of a mirror has its own.
+- **It is on by default** with 10 GB, and the server always keeps 1 GB of the disk free. When it
+  is full, uploads go directly to the provider, so nothing is refused because of the cache.
+- **At most half of the FTP connections send from it**, so reading does not wait for them.
+- **Metadata backups bypass it** and first send everything that waits. Otherwise a restore could
+  find files whose data never left the old server.
+
 ## Backup and restore
 
 - **Backups go to every provider that holds data of a disk**, by default every 15 minutes

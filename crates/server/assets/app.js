@@ -299,7 +299,7 @@ async function dashboardPage(main) {
       tile('Devices online', String(d.devices_online), `of ${d.devices} paired`))];
     if (d.backup && !d.backup.enabled) parts.unshift(h('div', { className: 'note' }, icon('warn'), 'Metadata backups are off. If this server is lost, the files cannot be put together again.'));
     if (d.backup && d.backup.error) parts.unshift(h('div', { className: 'note error' }, icon('warn'), `The last metadata backup failed: ${d.backup.error}`));
-    for (const x of (d.storages || []).filter((x) => x.error)) parts.unshift(h('div', { className: 'note error' }, icon('warn'), `Storage ${x.name} is not available: ${x.error}`));
+    for (const x of (d.storages || []).filter((x) => x.error)) parts.unshift(h('div', { className: 'note error' }, icon('warn'), `Storage ${x.name} is not available: ${x.error}${waiting(x)}`));
     if (d.traffic) parts.push(h('section', { className: 'panel' }, h('h2', {}, 'Transfer in the last hour'), h('div', { className: 'body' }, trafficChart(d.traffic, open))));
     parts.push(h('section', { className: 'panel' }, h('h2', {}, 'Caches'), d.caches.length ? h('div', { className: 'scroll' }, h('table', {},
       h('thead', {}, h('tr', {}, ['Device', 'Disk', 'State', 'Cache usage', 'Hit rate', 'Pending', 'Always local'].map((t, i) => h('th', { className: i > 4 ? 'right' : '' }, t)))),
@@ -431,7 +431,8 @@ const KINDS = {
     { name: 'endpoint', label: 'Address', required: true, placeholder: 'ftps://ftp.example.com', hint: 'Add :990 if the server encrypts from the start.' },
     { name: 'folder', label: 'Folder on the server', placeholder: 'dyskova' },
     { name: 'username', label: 'User name', required: true },
-    { name: 'password', label: 'Password', type: 'password', secret: true }] },
+    { name: 'password', label: 'Password', type: 'password', secret: true },
+    { name: 'connections', label: 'Connections at the same time', type: 'number', min: 1, max: 16, value: 4, required: true, hint: 'Use fewer if the provider limits them. Each transfer opens a second one for its data.' }] },
   gdrive: { title: 'Google Drive', external: true, fields: () => [
     { name: 'folder', label: 'Folder in the drive', value: 'dyskova' },
     { name: 'client_id', label: 'Client ID', required: true, hint: 'From your own OAuth client in the Google Cloud console.' },
@@ -456,6 +457,9 @@ function storageFields(kind, stores, config) {
     required: f.required || (f.secret && !config), hint: f.secret && config ? 'Leave empty to keep the current one.' : f.hint }));
 }
 
+// Data that is safe on this server but not at the provider yet.
+function waiting(x) { return x.waiting.bytes ? `, ${bytes(x.waiting.bytes)} wait on this server` : ''; }
+
 function describe(x) {
   const c = x.config;
   if (!c) return '–';
@@ -468,14 +472,14 @@ function describe(x) {
 async function storagesPage(main) {
   let all = [];
   const t = table({
-    key: (x) => x.name, empty: 'There is no storage yet. Add a folder on this server or a cloud provider.',
+    key: (x) => x.name, refresh: 10, empty: 'There is no storage yet. Add a folder on this server or a cloud provider.',
     load: async () => (all = await api('GET', '/storages')),
     columns: [
       { title: 'Name', value: (x) => x.name, show: (x) => x.name },
       { title: 'Kind', value: (x) => KINDS[x.kind].title, show: (x) => KINDS[x.kind].title },
       { title: 'Location', show: describe },
       { title: 'Free space', value: (x) => x.space?.free ?? -1, show: (x) => (x.space ? `${bytes(x.space.free)} of ${bytes(x.space.total)}` : '–') },
-      { title: 'State', show: (x) => (x.error ? badge('bad', x.error) : x.for_disks ? badge('ok', 'Ready') : badge('warn', 'Needs encryption')) },
+      { title: 'State', show: (x) => (x.error ? badge('bad', x.error + waiting(x)) : x.waiting.objects ? badge('ok', `Sending${waiting(x)}`) : x.for_disks ? badge('ok', 'Ready') : badge('warn', 'Needs encryption')) },
       { title: 'Disks', show: (x) => x.disks.join(', ') || '–' },
     ],
     tools: [
@@ -664,6 +668,7 @@ async function settingsPage(main) {
       { name: 'upload_limit', label: 'Limit for uploads from devices', type: 'size', per: '/s', zero: true, value: v.upload_limit, hint: '0 means no limit.' },
       { name: 'download_limit', label: 'Limit for downloads to devices', type: 'size', per: '/s', zero: true, value: v.download_limit, hint: '0 means no limit.' }]],
     ['Data', [
+      { name: 'upload_cache', label: 'Upload cache on this server', type: 'size', zero: true, value: v.upload_cache, hint: 'Uploads are kept here first and then go to the provider in the background. 0 sends them directly.' },
       { name: 'encryption', label: 'Encryption of new data', type: 'select', value: v.encryption, options: [['xchacha20-poly1305', 'XChaCha20-Poly1305'], ['aes-256-gcm', 'AES-256-GCM']], hint: 'Existing data stays readable.' },
       { name: 'trash_days', label: 'Days in the trash', type: 'number', min: 1, max: 3650, value: v.trash_days },
       { name: 'gc_grace_hours', label: 'Hours before unused data is deleted', type: 'number', min: 0, value: v.gc_grace_secs / 3600 }]],

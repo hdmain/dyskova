@@ -9,7 +9,7 @@ use std::fs::{self, File};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
-const TMP: &str = ".tmp";
+pub const TMP: &str = ".tmp";
 
 pub struct LocalStore {
     root: PathBuf,

@@ -26,14 +26,14 @@ Debian 12 or newer, or Ubuntu 22.04 or newer. Build the packages first
 ([below](#build)), then:
 
 ```sh
-sudo apt install ./dyskova-server_0.3.1_amd64.deb     # or _arm64.deb
+sudo apt install ./dyskova-server_0.4.0_amd64.deb     # or _arm64.deb
 sudo -u dyskova dyskova-server setup-code
 ```
 
 Or with Docker:
 
 ```sh
-docker load -i dyskova-server_0.3.1_amd64.docker.tar
+docker load -i dyskova-server_0.4.0_amd64.docker.tar
 docker compose -f packaging/compose.yaml up -d
 docker exec dyskova-server dyskova-server setup-code
 ```
@@ -69,7 +69,24 @@ sudo systemctl restart dyskova-server
 Use `ftps://HOST`, or `ftps://HOST:990` if the server encrypts from the start. The server
 needs a certificate that this machine trusts; add one of your own with
 `update-ca-certificates`. Plain FTP to another machine is refused, because it would send
-your password readable. Dyskova uses at most four connections at once.
+your password readable. Dyskova uses at most
+four connections at once. If your provider allows fewer, change *Connections at the same time*
+in the settings of the storage, or `"connections": 2` in its JSON description. Every transfer
+opens a second connection for its data.
+
+### Upload cache, and providers that do not answer
+
+Uploads first go to a cache on the disk of the server, `spool` in `data_dir`, and from there to
+the provider in the background. A device is finished as soon as its data is in this cache. So a
+slow provider does not hold it up, but until the data is sent, **the disk of the server has the
+only copy**. The page *Storage* shows how much waits. The cache takes up to 10 GB and leaves 1 GB
+of the disk free. When it is full, uploads go at the speed of the provider. Change the size on
+the page *Settings*, or with `dyskova-server settings upload_cache=BYTES`; 0 turns it off.
+
+When a provider stops answering, Dyskova leaves it alone for 5 seconds, then longer each time,
+up to 5 minutes. One request then tries whether it works again, and everything continues by
+itself. The page *Storage* shows the reason and the time of the next attempt, and *Test* tries at
+once. `dyskova status` shows it when files of a device have to wait.
 
 ### Google Drive
 
@@ -89,7 +106,7 @@ app in the console. Google Drive was not tested with a real account.
 ### Linux
 
 ```sh
-sudo apt install ./dyskova-client_0.3.1_amd64.deb
+sudo apt install ./dyskova-client_0.4.0_amd64.deb
 sudo install -d -o "$USER" /mnt/dyskova
 sudo systemctl enable --now "dyskova-client@$USER"
 ```
@@ -99,7 +116,7 @@ sudo systemctl enable --now "dyskova-client@$USER"
 Windows 10 (version 1809 or newer) or 11, with the folder on an NTFS drive. Nothing else is
 needed.
 
-1. Install `dyskova-client_0.3.1_x64.msi`. The installer is not signed, so Windows shows a
+1. Install `dyskova-client_0.4.0_x64.msi`. The installer is not signed, so Windows shows a
    warning, and it asks for an administrator. Using Dyskova later does not.
 2. Dyskova asks for the address of your server and a pairing code; see below for the code.
 3. Choose a disk and how much space it may use on this computer.
@@ -169,7 +186,7 @@ a change.
 
 Everything else is on the page *Settings*, or in `dyskova-server settings`: transport and
 cipher suites, bandwidth limits, days in the trash, encryption method
-(XChaCha20-Poly1305 or AES-256-GCM) and metadata backups.
+(XChaCha20-Poly1305 or AES-256-GCM), upload cache and metadata backups.
 
 Layers go in this order: chunker → compress → crypt → storage. *Union* joins several
 storages or mirrors them, *combine* arranges storages as folders, and *alias* points to a
@@ -192,6 +209,8 @@ sudo -u dyskova dyskova-server backup --list STORAGE  # show the copies
 
 Keep these outside the server: the **recovery key** or the encryption password, and the
 **access data of the storage provider**.
+
+A copy is only made after all data it mentions has left the upload cache.
 
 ### Restore onto a new server
 

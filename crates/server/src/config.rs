@@ -58,6 +58,9 @@ pub struct Settings {
     /// Bytes per second, 0 means unlimited.
     pub upload_limit: u64,
     pub download_limit: u64,
+    /// Bytes on the disk of the server for data that waits for its way to a provider.
+    /// 0 sends everything directly.
+    pub upload_cache: u64,
     pub trash_days: u32,
     /// How long unreferenced chunks are kept before they are deleted.
     pub gc_grace_secs: u64,
@@ -79,6 +82,7 @@ impl Default for Settings {
             cipher_suites: CipherSuite::ALL.to_vec(),
             upload_limit: 0,
             download_limit: 0,
+            upload_cache: 10 << 30,
             trash_days: 30,
             gc_grace_secs: 24 * 3600,
             maintenance_interval_secs: 3600,
