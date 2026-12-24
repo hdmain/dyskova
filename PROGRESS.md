@@ -23,6 +23,14 @@ Work happens in five stages, one commit each. To resume, read this file, then
 - During development: a separate WSL distro named `dyskova-test` (Debian 13, systemd,
   FUSE) on the development PC. The results of the stages below come from there.
 
+## Version 0.3.1: the installer works on Windows
+
+The installer of 0.3.0 stopped on Windows with error 2717 and changed nothing. A condition
+held two backslashes too many; Wine accepts that, Windows does not. `scripts/check-msi.ps1`
+now lets Windows Installer evaluate all conditions and run the steps that end the client,
+without installing anything. It fails for 0.3.0 and passes for 0.3.1. Still not tested by
+us: a complete installation on Windows, which needs an administrator.
+
 ## Version 0.3.0: a folder in Explorer on Windows
 
 Dyskova is now a normal folder on Windows, made with the Cloud Files API of Windows, and has

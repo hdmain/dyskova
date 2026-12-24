@@ -26,14 +26,14 @@ Debian 12 or newer, or Ubuntu 22.04 or newer. Build the packages first
 ([below](#build)), then:
 
 ```sh
-sudo apt install ./dyskova-server_0.3.0_amd64.deb     # or _arm64.deb
+sudo apt install ./dyskova-server_0.3.1_amd64.deb     # or _arm64.deb
 sudo -u dyskova dyskova-server setup-code
 ```
 
 Or with Docker:
 
 ```sh
-docker load -i dyskova-server_0.3.0_amd64.docker.tar
+docker load -i dyskova-server_0.3.1_amd64.docker.tar
 docker compose -f packaging/compose.yaml up -d
 docker exec dyskova-server dyskova-server setup-code
 ```
@@ -89,7 +89,7 @@ app in the console. Google Drive was not tested with a real account.
 ### Linux
 
 ```sh
-sudo apt install ./dyskova-client_0.3.0_amd64.deb
+sudo apt install ./dyskova-client_0.3.1_amd64.deb
 sudo install -d -o "$USER" /mnt/dyskova
 sudo systemctl enable --now "dyskova-client@$USER"
 ```
@@ -99,7 +99,7 @@ sudo systemctl enable --now "dyskova-client@$USER"
 Windows 10 (version 1809 or newer) or 11, with the folder on an NTFS drive. Nothing else is
 needed.
 
-1. Install `dyskova-client_0.3.0_x64.msi`. The installer is not signed, so Windows shows a
+1. Install `dyskova-client_0.3.1_x64.msi`. The installer is not signed, so Windows shows a
    warning, and it asks for an administrator. Using Dyskova later does not.
 2. Dyskova asks for the address of your server and a pairing code; see below for the code.
 3. Choose a disk and how much space it may use on this computer.
@@ -281,6 +281,7 @@ tests/packages/docker.sh                             # server image
 scripts/test-ftp.sh                                  # FTP storage against three real servers in containers
 scripts/test-windows.ps1 -Server HOST:PORT -Codes CODE1,CODE2        # on Windows
 tests/packages/msi.sh dyskova.exe OLD.msi            # Windows installer, in Wine
+scripts/check-msi.ps1 FILE.msi -Programs FOLDER      # the same file, read by Windows itself
 ```
 
 `DYSKOVA_SSH=root@host` selects the test server (it can stand in `.dyskova-test.env`), and `DYSKOVA_TARGET=local` tests the

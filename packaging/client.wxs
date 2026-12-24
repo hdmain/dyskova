@@ -8,7 +8,7 @@
     <MajorUpgrade DowngradeErrorMessage="A newer version of Dyskova is already installed." />
     <MediaTemplate EmbedCab="yes" />
     <!-- Set when a version with the taskbar program is installed; see package-msi.sh. -->
-    <Property Id="TRAYINSTALLED">
+    <Property Id="TRAYINSTALLED" Secure="yes">
       <RegistrySearch Id="TraySearch" Root="HKLM" Key="Software\Dyskova" Name="Shortcut"
                       Type="raw" Win64="yes" />
     </Property>

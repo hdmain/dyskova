@@ -29,8 +29,12 @@ action() { # name type arguments sequence number condition
     msibuild "$MSI" -q "INSERT INTO \`$4\` (\`Action\`, \`Condition\`, \`Sequence\`) VALUES ('$1', '$6', $5)"
 }
 action Quit 98 ' --quit' InstallExecuteSequence 1390 'TRAYINSTALLED'
-action Forget 98 ' --forget' InstallExecuteSequence 1391 'REMOVE=\"ALL\" AND NOT UPGRADINGPRODUCTCODE'
+action Forget 98 ' --forget' InstallExecuteSequence 1391 'REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE'
 action Start 226 '' InstallUISequence 1301 'NOT Installed'
 [ "$(msiinfo export "$MSI" CustomAction | grep -c 'dyskova-tray.exe')" = 3 ] ||
     { echo "steps of the installer are missing" >&2; exit 1; }
+# Wine accepts conditions that Windows does not; scripts/check-msi.ps1 asks Windows itself.
+if msiinfo export "$MSI" InstallExecuteSequence | grep -F '\'; then
+    echo "a condition of the installer is damaged" >&2; exit 1
+fi
 echo "$MSI"
