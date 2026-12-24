@@ -496,12 +496,16 @@ pub fn dehydrate(file: &File) -> Result<()> {
     })
 }
 
+/// Held while a folder is registered. When several folders are the first ones on a new
+/// Windows and are registered at the same time, Windows loses some of them.
+pub static REGISTRATION: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
 /// Registers a folder without telling Explorer about it. For tests; the program uses the
 /// registration that also adds an entry to the sidebar.
 #[cfg(test)]
 pub fn register_plain(root: &Path) -> Result<()> {
-    // Some versions of Windows keep only the last folder of a provider that has no account.
-    let name = wide(Path::new(&format!("Dyskova test {}", Id::random())));
+    let _one = REGISTRATION.lock();
+    let name = wide(Path::new("Dyskova test"));
     let version: Vec<u16> = "1\0".encode_utf16().collect();
     let registration = CF_SYNC_REGISTRATION {
         StructSize: size_of::<CF_SYNC_REGISTRATION>() as u32,

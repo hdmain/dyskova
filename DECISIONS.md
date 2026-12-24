@@ -190,6 +190,9 @@
   `~$` or `.~lock.`.
 - **Folders are marked as synced by the client**, once no change of them waits for the server.
   Windows clears the mark whenever a folder is renamed or moved.
+- **Folders are registered one after the other.** On a Windows that never had a cloud folder,
+  some of several registrations at the same time are lost. Measured on fresh GitHub machines:
+  3 of 3 failed, with the lock 0 of 3.
 - **Characters Windows forbids** (`:`, `?`, a dot at the end and others) are shown as
   characters of a private Unicode range, the same way WSL does it. Device names like `CON` get
   a `_` in front. Names that differ only in upper and lower case get a number.

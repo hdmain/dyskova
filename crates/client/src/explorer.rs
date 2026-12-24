@@ -46,6 +46,7 @@ pub fn register(user: &str, disk: Id, name: &str, root: &Path) -> Result<()> {
         let context = DataWriter::new()?;
         context.WriteBytes(&disk.0)?;
         info.SetContext(&context.DetachBuffer()?)?;
+        let _one = crate::cfapi::REGISTRATION.lock();
         StorageProviderSyncRootManager::Register(&info)
     };
     run().with_context(|| format!("Windows cannot use {} as a cloud folder", root.display()))
