@@ -1,0 +1,126 @@
+# Checks the code and builds all packages. They are attached to the run as artifacts.
+# A tag such as v0.4.1 also publishes them as a release.
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    name: Check (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
+      - run: scripts/check.sh
+
+  linux:
+    name: Linux packages (${{ matrix.arch }})
+    strategy:
+      matrix:
+        arch: [amd64, arm64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - run: scripts/package.sh ${{ matrix.arch }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-${{ matrix.arch }}
+          path: dist/dyskova*
+          if-no-files-found: error
+
+  windows:
+    name: Windows programs
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo build --release --locked -p dyskova-client -p dyskova-tray
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-programs
+          path: |
+            target/release/dyskova.exe
+            target/release/dyskova-tray.exe
+          if-no-files-found: error
+
+  # The tools that make the installer only run on Linux.
+  installer:
+    name: Windows installer
+    needs: windows
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-programs
+          path: programs
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends wixl msitools
+      - run: scripts/package-msi.sh programs/dyskova.exe
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-installer
+          path: dist/dyskova*
+          if-no-files-found: error
+
+  check-installer:
+    name: Check the installer
+    needs: installer
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-installer
+          path: installer
+      - shell: powershell
+        run: scripts/check-msi.ps1 (Get-Item installer/*.msi).FullName
+
+  release:
+    name: Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [check, linux, check-installer]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: The tag must be the version in Cargo.toml
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+          [ "$TAG" = "v$version" ] || { echo "::error::tag $TAG, but the version is $version"; exit 1; }
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: "{linux-*,windows-installer}"
+          path: dist
+          merge-multiple: true
+      - run: cd dist && sha256sum dyskova* >SHA256SUMS && cat SHA256SUMS
+      - run: gh release create "$TAG" --verify-tag --title "Dyskova ${TAG#v}" --generate-notes dist/*

@@ -80,6 +80,24 @@ function New-Data([string] $path, [int] $size) {
 # Attributes of the state that Explorer shows.
 function Is-Online([string] $path) { ([int][IO.File]::GetAttributes($path) -band 0x400000) -ne 0 }
 function Local-Size([string] $folder) { ((Client $folder status --json | ConvertFrom-Json) | Select-Object -First 1).stats.cache_used }
+# What Explorer shows as "sync pending".
+Add-Type -Namespace Dyskova -Name Native -MemberDefinition @'
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindFirstFileW(string name, byte[] data);
+[DllImport("kernel32.dll")] public static extern bool FindClose(IntPtr handle);
+[DllImport("cldapi.dll")] public static extern uint CfGetPlaceholderStateFromAttributeTag(uint attributes, uint tag);
+'@
+function Is-Synced([string] $path) {
+    $data = [byte[]]::new(592)
+    $null = [Dyskova.Native]::FindClose([Dyskova.Native]::FindFirstFileW($path, $data))
+    $state = [Dyskova.Native]::CfGetPlaceholderStateFromAttributeTag([BitConverter]::ToUInt32($data, 0), [BitConverter]::ToUInt32($data, 36))
+    ($state -band 8) -ne 0
+}
+function Not-Synced {
+    @(foreach ($folder in $A, $B) {
+        @($folder) + @(Get-ChildItem $folder -Recurse -Force | ForEach-Object FullName) |
+            Where-Object { -not (Is-Synced $_) }
+    })
+}
 # Names, sizes and checksums of everything in a folder.
 function List([string] $folder, [switch] $content) {
     Get-ChildItem $folder -Recurse -Force | Sort-Object FullName | ForEach-Object {
@@ -104,6 +122,9 @@ function Check-Same([string] $what) {
         Compare-Object @(List $A -content) @(List $B -content) | Out-String
     }
     Check $what $same $details
+    if (-not (Wait-For { -not (Not-Synced) } 15)) {
+        Check "$what, nothing is shown as pending" $false ((Not-Synced | Select-Object -First 20) -join "`n")
+    }
 }
 
 try {
@@ -202,6 +223,16 @@ try {
     Sync
     $gone = Wait-For { -not (Test-Path "$B\long") }
     Check 'and its deletion' $gone
+
+    $null = New-Item -ItemType Directory "$A\New folder"
+    Rename-Item "$A\New folder" 'photos'
+    [IO.File]::WriteAllText("$A\photos\1.txt", 'one')
+    $null = New-Item -ItemType Directory "$A\photos\New folder"
+    Rename-Item "$A\photos\New folder" 'summer'
+    Check-Same 'new folders with another name'
+    Move-Item "$B\photos\summer" "$B\summer"
+    Check-Same 'a moved folder'
+    Check 'folders are not shown as pending' (-not (Not-Synced)) ((Not-Synced) -join "`n")
 
     Step 'changes while the client does not run'
     New-Data "$A\offline-edit.bin" 5MB; New-Data "$A\offline-gone.bin" 1000; New-Data "$A\offline-name.bin" 9000

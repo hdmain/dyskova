@@ -723,6 +723,13 @@ impl Folder {
                 Err(e) => tracing::warn!("cannot free space: {e:#}"),
             }
         }
+        if todo.all {
+            // Windows does not count the main folder as synced by itself.
+            let root = cfapi::open(&self.root, CHANGE)?;
+            if let Err(e) = cfapi::mark_folder(&root) {
+                tracing::debug!("cannot mark the main folder as synced: {e}");
+            }
+        }
         self.make_room()?;
         self.keep()?;
         self.report()
@@ -883,7 +890,11 @@ impl Folder {
         if cfapi::file_id(&file)? != row.file_id {
             return Ok(false);
         }
-        if !row.dir {
+        if row.dir {
+            if !cfapi::info(&file)?.is_some_and(|i| i.in_sync) {
+                self.todo.lock().nodes.insert(row.ino);
+            }
+        } else {
             let changed = match row.sent {
                 Some(sent) => cfapi::usn(&file)? != sent.usn,
                 None => !cfapi::info(&file)?.is_some_and(|i| i.in_sync),
@@ -1632,7 +1643,7 @@ impl Folder {
             self.db(|d| d.put(&row))?;
         }
         if row.dir {
-            return Ok(());
+            return self.mark(&row);
         }
         if row.sent.is_some() {
             row = self.settle(row)?;
@@ -1678,6 +1689,29 @@ impl Folder {
         row.rev = node.content_rev;
         row.on_disk = 0;
         self.db(|d| d.put(&row))?;
+        Ok(())
+    }
+
+    /// Shows a folder as synced once the server knows its name and place.
+    fn mark(&self, row: &Row) -> Result<()> {
+        let folder = match cfapi::open(&self.path(row)?, CHANGE) {
+            Ok(f) => f,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e.into()),
+        };
+        if cfapi::file_id(&folder)? != row.file_id {
+            return Ok(());
+        }
+        match cfapi::info(&folder)? {
+            Some(info) if info.in_sync => {}
+            _ if !self.engine.store.lock().ops_of(row.ino)?.is_empty() => {
+                self.later(|t| {
+                    t.nodes.insert(row.ino);
+                });
+            }
+            Some(_) => cfapi::mark_folder(&folder)?,
+            None => cfapi::convert(&folder, self.identity(row.ino, NO_VERSION), true)?,
+        }
         Ok(())
     }
 

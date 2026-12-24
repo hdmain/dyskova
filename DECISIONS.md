@@ -188,6 +188,8 @@
   a folder that was removed from Dyskova: what was known about it is forgotten first.
 - **Files of programs are not synced:** `desktop.ini`, `Thumbs.db`, and names that begin with
   `~$` or `.~lock.`.
+- **Folders are marked as synced by the client**, once no change of them waits for the server.
+  Windows clears the mark whenever a folder is renamed or moved.
 - **Characters Windows forbids** (`:`, `?`, a dot at the end and others) are shown as
   characters of a private Unicode range, the same way WSL does it. Device names like `CON` get
   a `_` in front. Names that differ only in upper and lower case get a number.

@@ -23,6 +23,19 @@ Work happens in five stages, one commit each. To resume, read this file, then
 - During development: a separate WSL distro named `dyskova-test` (Debian 13, systemd,
   FUSE) on the development PC. The results of the stages below come from there.
 
+## Version 0.4.1: folders are not shown as pending, builds on GitHub
+
+Explorer showed folders on Windows as "sync pending" although everything was sent. Windows
+clears the mark of a folder when it gets another name or place, which is also what *New folder*
+does, and Dyskova set it again only for files. Now folders get it back as soon as the server
+knows about the change, and so does the main folder. Existing folders are repaired at the next
+start. `scripts/test-windows.ps1` checks after every step that nothing is shown as pending:
+71 checks pass.
+
+`.github/workflows/build.yml` checks the code on Linux and Windows and builds all packages for
+every push and pull request. A tag `vVERSION` publishes them as a release. The end-to-end suites
+do not run there.
+
 ## Version 0.4.0: upload cache on the server, pauses for providers
 
 A provider of FTP storage stopped answering after about 330 MB, and Dyskova kept trying.

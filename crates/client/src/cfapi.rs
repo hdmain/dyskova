@@ -458,6 +458,19 @@ pub fn confirm(file: &File, identity: Identity) -> Result<()> {
     })
 }
 
+/// Marks a folder as synced. Windows forgets that when it gets another name or place.
+pub fn mark_folder(folder: &File) -> Result<()> {
+    // SAFETY: the handle is open; no change number is asked for or compared.
+    check(unsafe {
+        CfSetInSyncState(
+            handle(folder),
+            CF_IN_SYNC_STATE_IN_SYNC,
+            CF_SET_IN_SYNC_FLAG_NONE,
+            null_mut(),
+        )
+    })
+}
+
 pub fn set_pin(file: &File, pin: Pin) -> Result<()> {
     let state = match pin {
         Pin::Pinned => CF_PIN_STATE_PINNED,
@@ -848,6 +861,22 @@ mod tests {
         // While another program still has it open, Windows keeps it in a hidden place.
         let gone = path_of(&open(dir, LOOK).unwrap(), number).unwrap();
         assert!(gone.is_none_or(|p| !p.ends_with("d/moved")));
+    }
+
+    #[test]
+    fn folders_can_be_marked_again_after_a_new_name() {
+        let root = Root(tempfile::tempdir().unwrap());
+        let dir = root.0.path();
+        register_plain(dir).unwrap();
+        let _connection = connect(dir, Arc::new(Pattern::default())).unwrap();
+        let (old, new) = (dir.join("New folder"), dir.join("photos"));
+        std::fs::create_dir(&old).unwrap();
+        convert(&open(&old, CHANGE).unwrap(), id(3, 0), true).unwrap();
+        assert!(look(&old).in_sync);
+        std::fs::rename(&old, &new).unwrap();
+        assert!(!look(&new).in_sync, "Windows changed, so the mark is not needed any more");
+        mark_folder(&open(&new, CHANGE).unwrap()).unwrap();
+        assert!(look(&new).in_sync && look(&new).identity == Some(id(3, 0)));
     }
 
     /// Hands out whatever it holds, but only for the size and version it belongs to.
