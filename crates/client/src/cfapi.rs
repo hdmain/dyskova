@@ -650,19 +650,32 @@ pub fn connect(root: &Path, provider: Arc<dyn Provider>) -> Result<Connection> {
         entry(CF_CALLBACK_TYPE_NOTIFY_FILE_CLOSE_COMPLETION, Some(on_use as _)),
         entry(CF_CALLBACK_TYPE_NONE, None),
     ];
-    let mut key = 0;
-    // SAFETY: the table ends with its end mark, and the context lives in a box that the
-    // result keeps until the folder is disconnected.
-    check(unsafe {
-        CfConnectSyncRoot(
-            wide(root).as_ptr(),
-            table.as_ptr(),
-            (&raw const *shared).cast(),
-            CF_CONNECT_FLAG_NONE,
-            &mut key,
-        )
-    })?;
-    Ok(Connection { key, _shared: shared })
+    const NOT_FOUND: i32 = 1168;
+    let mut attempt = 1;
+    loop {
+        let mut key = 0;
+        // SAFETY: the table ends with its end mark, and the context lives in a box that the
+        // result keeps until the folder is disconnected.
+        let result = check(unsafe {
+            CfConnectSyncRoot(
+                wide(root).as_ptr(),
+                table.as_ptr(),
+                (&raw const *shared).cast(),
+                CF_CONNECT_FLAG_NONE,
+                &mut key,
+            )
+        });
+        match result {
+            Ok(()) => return Ok(Connection { key, _shared: shared }),
+            // Seen on a new Windows right after the registration of its first folders.
+            Err(e) if e.raw_os_error() == Some(NOT_FOUND) && attempt < 20 => {
+                tracing::debug!("the folder is not known yet, attempt {attempt}");
+                std::thread::sleep(std::time::Duration::from_millis(250));
+                attempt += 1;
+            }
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 /// # Safety

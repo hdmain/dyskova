@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Packs the finished dyskova.exe and dyskova-tray.exe from the same folder into a Windows installer. Runs on Linux or WSL and
-# needs wixl and msitools (Debian and Ubuntu: apt install wixl msitools). Build the program on Windows:
+# needs wixl and msitools (Debian 13: apt install wixl msitools; the wixl of Ubuntu 24.04 is too old). Build the program on Windows:
 #   cargo build --release --locked -p dyskova-client -p dyskova-tray
 # then:
 #   scripts/package-msi.sh target/release/dyskova.exe
