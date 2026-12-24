@@ -35,7 +35,7 @@ pub enum Invalidate {
     Name(i64, String),
 }
 
-type Invalidator = Box<dyn Fn(Vec<Invalidate>) + Send + Sync>;
+type Invalidator = Arc<dyn Fn(Vec<Invalidate>) + Send + Sync>;
 type Fetch = Shared<BoxFuture<'static, FsResult<Bytes>>>;
 
 /// Runtime state of a file that is open or being written.
@@ -205,11 +205,18 @@ impl Engine {
     }
 
     /// Must not be called while the store is locked.
-    pub fn invalidate(&self, list: Vec<Invalidate>) {
+    ///
+    /// The kernel first waits for reads of the file that are under way, and those need
+    /// this program to answer. A thread of the runtime must therefore never wait here:
+    /// the task that answers could be queued on the same thread. The time limit covers
+    /// reads that wait for the caller; the kernel finishes the job later then.
+    pub async fn invalidate(&self, list: Vec<Invalidate>) {
         if let Some(f) = self.invalidator.get()
             && !list.is_empty()
         {
-            f(list);
+            let f = f.clone();
+            let done = tokio::task::spawn_blocking(move || f(list));
+            let _ = tokio::time::timeout(Duration::from_secs(1), done).await;
         }
     }
 

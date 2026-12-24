@@ -582,7 +582,7 @@ pub fn mount(engine: &Arc<Engine>, config: &crate::config::MountConfig) -> Resul
     let session = fuser::spawn_mount2(fs, mountpoint, &options)
         .with_context(|| format!("cannot mount {}", mountpoint.display()))?;
     let notifier = session.notifier();
-    engine.set_invalidator(Box::new(move |list| {
+    engine.set_invalidator(Arc::new(move |list| {
         for item in list {
             // Errors only mean that the kernel had nothing cached.
             let _ = match item {

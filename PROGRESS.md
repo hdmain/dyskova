@@ -23,6 +23,13 @@ Work happens in five stages, one commit each. To resume, read this file, then
 - During development: a separate WSL distro named `dyskova-test` (Debian 13, systemd,
   FUSE) on the development PC. The results of the stages below come from there.
 
+## Version 0.2.1: deadlock in the Linux client
+
+The package test hung while it read a file that was still being uploaded. The cause was in
+all earlier versions; DECISIONS.md explains it. `tests/e2e/02_sync.sh` now reads with
+downloads while another device changes the file: 0.2.0 hung in two of two runs, 0.2.1
+passed two of two.
+
 ## Version 0.2.0: FTP storage
 
 | Command | Result |

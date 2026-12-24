@@ -91,6 +91,9 @@
 
 ## Client cache
 
+- **No thread of the runtime waits for the kernel.** Announcing a change makes the kernel
+  wait for reads of the file that are under way. If such a read needed a download and the
+  waiting thread had the next step of the connection in its queue, both waited forever.
 - **Slot states:** private (being written), sealed (waiting for upload), clean
   (confirmed by the server). Only clean, unpinned slots are evicted.
 - **Eviction** ranks slots by a mix of recency and frequency with a half-life of six

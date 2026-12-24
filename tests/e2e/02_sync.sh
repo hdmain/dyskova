@@ -80,6 +80,19 @@ eq "$(cat "$A"/same* | sort | xargs)" "a-new b-new" "both new files with the sam
 eq "$(ls "$A/newdir" | xargs)" "a b" "folders with the same name are merged"
 eq "$(cat "$A/gone")" changed "a change wins over a deletion"
 
+step "reading while the other device changes the file"
+random_file "$WORK/busy" $((24 * MIB)); cp "$WORK/busy" "$A/busy"; cli a flush --timeout 40 >/dev/null
+wait_for 20 "the file arrived" cmp "$WORK/busy" "$B/busy"
+( while [ ! -e "$WORK/enough" ]; do touch "$B/busy"; sleep 0.02; done ) &
+# Every announced change makes the kernel wait for the reads that are under way, and
+# those wait for downloads.
+for _ in $(seq 25); do
+    cli a drop-cache >/dev/null
+    timeout -k 1 20 cmp "$WORK/busy" "$A/busy" || { touch "$WORK/enough"; fail "reading hangs or returns wrong data"; }
+done
+touch "$WORK/enough"; wait $!
+ok "reads are answered while changes are announced"
+
 step "transport security"
 echo x | timeout 5 bash -c "cat >/dev/tcp/127.0.0.1/$PORT" || true
 srv settings 'cipher_suites=["TLS_CHACHA20_POLY1305_SHA256"]' >/dev/null

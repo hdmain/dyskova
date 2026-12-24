@@ -305,7 +305,7 @@ async fn push_batch(engine: &Arc<Engine>, captured: &mut Option<Captured>) -> Re
                     *captured = None;
                     engine.store.lock().held.clear();
                 }
-                engine.invalidate(changed);
+                engine.invalidate(changed).await;
                 for ino in [Some(op.ino), op.other].into_iter().flatten() {
                     let open = engine.is_open(ino);
                     engine.store.lock().tx(|i| i.forget_if_done(ino, open))?;
@@ -580,7 +580,7 @@ async fn pull(engine: &Arc<Engine>) -> Result<()> {
         let open = engine.is_open(ino);
         engine.store.lock().tx(|i| i.forget_if_done(ino, open))?;
     }
-    engine.invalidate(changed);
+    engine.invalidate(changed).await;
     engine.upload.notify_one();
     engine.push.notify_one();
     Ok(())
@@ -685,7 +685,7 @@ async fn resync(engine: &Arc<Engine>, epoch: Id) -> Result<()> {
         i.refresh_pins()
     })?;
     tracing::info!("comparison finished, {sent_again} changes are sent again");
-    engine.invalidate(changed);
+    engine.invalidate(changed).await;
     engine.push.notify_one();
     Ok(())
 }
