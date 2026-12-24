@@ -23,10 +23,23 @@ Work happens in five stages, one commit each. To resume, read this file, then
 - During development: a separate WSL distro named `dyskova-test` (Debian 13, systemd,
   FUSE) on the development PC. The results of the stages below come from there.
 
+## Version 0.2.2: listeners after a change of settings
+
+On the test server, `dyskova-server` once stopped after a change of the cipher suites:
+"cannot listen on UDP … Address already in use". Closed connections can hold the port for a
+moment, so the server now tries again for ten seconds. A port that is busy when the program
+starts is still an error at once. A test in `transfer.rs` keeps the port busy on purpose; it
+fails without the retries.
+
+Known and not changed: writing in very small pieces (8 KB, like `head -c`) updates the
+client's database for every piece, which writes about five times the amount of data.
+
 ## Version 0.2.1: deadlock in the Linux client
 
-The package test hung while it read a file that was still being uploaded. The cause was in
-all earlier versions; DECISIONS.md explains it. `tests/e2e/02_sync.sh` now reads with
+Found while looking into a package test that did not finish: reading a file could hang
+forever while a change to it was announced. The cause was in all earlier versions;
+DECISIONS.md explains it. The package test itself was also just slow: the test system is on
+a hard disk, where it needs up to six minutes. `tests/e2e/02_sync.sh` now reads with
 downloads while another device changes the file: 0.2.0 hung in two of two runs, 0.2.1
 passed two of two.
 

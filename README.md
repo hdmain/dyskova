@@ -24,14 +24,14 @@ Debian 12 or newer, or Ubuntu 22.04 or newer. Build the packages first
 ([below](#build)), then:
 
 ```sh
-sudo apt install ./dyskova-server_0.2.1_amd64.deb     # or _arm64.deb
+sudo apt install ./dyskova-server_0.2.2_amd64.deb     # or _arm64.deb
 sudo -u dyskova dyskova-server setup-code
 ```
 
 Or with Docker:
 
 ```sh
-docker load -i dyskova-server_0.2.1_amd64.docker.tar
+docker load -i dyskova-server_0.2.2_amd64.docker.tar
 docker compose -f packaging/compose.yaml up -d
 docker exec dyskova-server dyskova-server setup-code
 ```
@@ -87,7 +87,7 @@ app in the console. Google Drive was not tested with a real account.
 ### Linux
 
 ```sh
-sudo apt install ./dyskova-client_0.2.1_amd64.deb
+sudo apt install ./dyskova-client_0.2.2_amd64.deb
 sudo install -d -o "$USER" /mnt/dyskova
 sudo systemctl enable --now "dyskova-client@$USER"
 ```
@@ -95,7 +95,7 @@ sudo systemctl enable --now "dyskova-client@$USER"
 ### Windows
 
 1. Install [WinFsp](https://winfsp.dev). Dyskova uses its driver to show the drive.
-2. Install `dyskova-client_0.2.1_x64.msi`. It adds the service *Dyskova*. The installer is
+2. Install `dyskova-client_0.2.2_x64.msi`. It adds the service *Dyskova*. The installer is
    not signed, so Windows shows a warning.
 3. Use the commands below in a terminal opened **as administrator**.
 

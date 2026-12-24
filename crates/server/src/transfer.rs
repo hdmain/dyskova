@@ -25,14 +25,29 @@ const MAX_CONNECTIONS: usize = 1024;
 const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 const DATA_TIMEOUT: Duration = Duration::from_secs(60);
 
+const REBIND_RETRIES: u32 = 100;
+const REBIND_DELAY: Duration = Duration::from_millis(100);
+
 /// Runs the listeners and restarts them when the settings change.
 pub async fn run(app: Arc<App>, stop: CancellationToken) -> Result<()> {
     let mut settings = app.watch_settings();
+    let mut retries = 0;
     loop {
         let current = settings.borrow_and_update().clone();
         let round = stop.child_token();
         let mut tasks = tokio::task::JoinSet::new();
-        listen(&app, &current, &round, &mut tasks).await?;
+        if let Err(e) = listen(&app, &current, &round, &mut tasks).await {
+            round.cancel();
+            while tasks.join_next().await.is_some() {}
+            if retries == 0 || stop.is_cancelled() {
+                return Err(e);
+            }
+            // After a change of settings, old connections can hold the port a little.
+            retries -= 1;
+            tokio::time::sleep(REBIND_DELAY).await;
+            continue;
+        }
+        retries = REBIND_RETRIES;
         loop {
             tokio::select! {
                 () = stop.cancelled() => {
@@ -477,4 +492,39 @@ async fn receive_chunk(
         }
     };
     Ok(write_msg(stream, &response).await?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+
+    /// The port of a listener can stay in use for a moment after it was closed.
+    #[tokio::test]
+    async fn waits_for_a_busy_port_after_a_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let busy = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let addr = busy.local_addr().unwrap();
+        let config =
+            Config { data_dir: dir.path().to_owned(), transfer_listen: addr, ..Default::default() };
+        let app = App::open(config).unwrap();
+        app.save_settings(&Settings { quic: false, tcp: true, ..Default::default() }).unwrap();
+        let stop = CancellationToken::new();
+        let server = tokio::spawn(run(app.clone(), stop.clone()));
+        while tokio::net::TcpStream::connect(addr).await.is_err() {
+            assert!(!server.is_finished());
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        app.save_settings(&Settings { quic: true, tcp: true, ..Default::default() }).unwrap();
+        tokio::time::sleep(REBIND_DELAY * 3).await;
+        assert!(!server.is_finished(), "the server gave up");
+        drop(busy);
+        tokio::time::sleep(REBIND_DELAY * 5).await;
+        assert!(std::net::UdpSocket::bind(addr).is_err(), "nothing listens for QUIC");
+        tokio::net::TcpStream::connect(addr).await.unwrap();
+
+        stop.cancel();
+        server.await.unwrap().unwrap();
+    }
 }
