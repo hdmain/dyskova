@@ -1,0 +1,40 @@
+[package]
+name = "dyskova-server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Dyskova storage server (Linux only)"
+
+[dependencies]
+dyskova-common.workspace = true
+anyhow.workspace = true
+argon2 = "0.5"
+async-trait.workspace = true
+bytes.workspace = true
+clap.workspace = true
+libc = "0.2"
+getrandom.workspace = true
+hex.workspace = true
+parking_lot.workspace = true
+postcard.workspace = true
+quinn.workspace = true
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+rusqlite.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+subtle.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true
+tokio-util.workspace = true
+time = { version = "0.3", features = ["formatting", "macros"] }
+rpassword = "7"
+toml.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

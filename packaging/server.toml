@@ -1,0 +1,12 @@
+# Dyskova server. Everything else is configured in the web panel or with
+# `dyskova-server settings`.
+
+data_dir = "/var/lib/dyskova"
+
+# Clients connect here: UDP for QUIC and TCP for TLS, on the same port number.
+transfer_listen = "[::]:7443"
+
+# Web panel (HTTPS).
+web_listen = "[::]:8443"
+
+server_name = "Dyskova"

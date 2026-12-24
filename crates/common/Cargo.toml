@@ -1,0 +1,31 @@
+[package]
+name = "dyskova-common"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Shared protocol and types for Dyskova"
+
+[dependencies]
+anyhow.workspace = true
+async-trait.workspace = true
+blake3.workspace = true
+bytes.workspace = true
+getrandom.workspace = true
+hex.workspace = true
+parking_lot.workspace = true
+postcard.workspace = true
+quinn.workspace = true
+rustls.workspace = true
+rustls-pki-types.workspace = true
+serde.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+time = { version = "0.3", features = ["formatting", "macros"] }
+tokio.workspace = true
+tokio-rustls.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }

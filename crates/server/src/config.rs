@@ -1,0 +1,110 @@
+//! Bootstrap configuration file and runtime settings.
+
+use anyhow::{Context, Result, bail};
+use dyskova_common::DEFAULT_TRANSFER_PORT;
+use dyskova_common::tls::CipherSuite;
+use serde::{Deserialize, Serialize};
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+
+/// Values needed before the database can be opened. Everything else lives in
+/// [`Settings`] and can be changed while the server is running.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Config {
+    pub data_dir: PathBuf,
+    pub transfer_listen: SocketAddr,
+    pub web_listen: SocketAddr,
+    pub server_name: String,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            data_dir: "/var/lib/dyskova".into(),
+            transfer_listen: ([0u16; 8], DEFAULT_TRANSFER_PORT).into(),
+            web_listen: ([0u16; 8], 8443).into(),
+            server_name: "Dyskova".into(),
+        }
+    }
+}
+
+impl Config {
+    pub fn load(path: &Path) -> Result<Self> {
+        match std::fs::read_to_string(path) {
+            Ok(text) => {
+                toml::from_str(&text).with_context(|| format!("{} is invalid", path.display()))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(e).with_context(|| format!("cannot read {}", path.display())),
+        }
+    }
+}
+
+/// Settings stored in the database and editable at runtime.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Settings {
+    pub quic: bool,
+    pub tcp: bool,
+    pub cipher_suites: Vec<CipherSuite>,
+    /// Bytes per second, 0 means unlimited.
+    pub upload_limit: u64,
+    pub download_limit: u64,
+    pub trash_days: u32,
+    /// How long unreferenced chunks are kept before they are deleted.
+    pub gc_grace_secs: u64,
+    pub maintenance_interval_secs: u64,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            quic: true,
+            tcp: true,
+            cipher_suites: CipherSuite::ALL.to_vec(),
+            upload_limit: 0,
+            download_limit: 0,
+            trash_days: 30,
+            gc_grace_secs: 24 * 3600,
+            maintenance_interval_secs: 3600,
+        }
+    }
+}
+
+impl Settings {
+    pub fn validate(&self) -> Result<()> {
+        if !self.quic && !self.tcp {
+            bail!("enable at least one transport");
+        }
+        if self.cipher_suites.is_empty() {
+            bail!("enable at least one cipher suite");
+        }
+        for (i, suite) in self.cipher_suites.iter().enumerate() {
+            if self.cipher_suites[..i].contains(suite) {
+                bail!("a cipher suite is listed twice");
+            }
+        }
+        if !(1..=3650).contains(&self.trash_days) {
+            bail!("trash_days must be between 1 and 3650");
+        }
+        if !(1..=86_400).contains(&self.maintenance_interval_secs) {
+            bail!("maintenance_interval_secs must be between 1 and 86400");
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_keys_and_bad_values_are_refused() {
+        assert!(toml::from_str::<Config>("data_dri = '/x'").is_err());
+        assert!(toml::from_str::<Config>("web_listen = '127.0.0.1:1'").is_ok());
+        assert!(Settings::default().validate().is_ok());
+        assert!(Settings { quic: false, tcp: false, ..Default::default() }.validate().is_err());
+        assert!(Settings { cipher_suites: vec![], ..Default::default() }.validate().is_err());
+    }
+}

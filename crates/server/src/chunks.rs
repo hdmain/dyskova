@@ -1,0 +1,97 @@
+//! Chunk contents: storing, reading, adopting and deleting.
+
+use crate::app::App;
+use crate::meta;
+use anyhow::{Context, Result, bail};
+use bytes::Bytes;
+use dyskova_common::ids::{ChunkHash, Id};
+use std::path::PathBuf;
+
+pub fn object_key(disk: Id, hash: ChunkHash) -> String {
+    let hash = hash.to_string();
+    format!("data/{disk}/{}/{}", &hash[..2], hash)
+}
+
+/// File that collects a partially received chunk, so uploads can resume.
+pub fn staging_path(app: &App, disk: Id, hash: ChunkHash) -> PathBuf {
+    app.config.data_dir.join("staging").join(format!("{disk}-{hash}.part"))
+}
+
+/// Writes a verified chunk to the storage and records it.
+pub async fn store(app: &App, disk: Id, hash: ChunkHash, data: Bytes, device: Id) -> Result<()> {
+    if ChunkHash::of(&data) != hash {
+        bail!("chunk checksum mismatch");
+    }
+    let size = data.len();
+    app.store_for_disk(disk)?.put(&object_key(disk, hash), data).await?;
+    app.db.run(move |c| meta::record_chunk(c, disk, hash, size, Some(device))).await
+}
+
+/// Reads and verifies a chunk.
+pub async fn load(app: &App, disk: Id, hash: ChunkHash) -> Result<Bytes> {
+    let data = app
+        .store_for_disk(disk)?
+        .get(&object_key(disk, hash))
+        .await?
+        .with_context(|| format!("chunk {hash} is missing in the storage"))?;
+    if ChunkHash::of(&data) != hash {
+        bail!("chunk {hash} is damaged in the storage");
+    }
+    Ok(data)
+}
+
+/// Finds chunks that are in the storage but unknown to the database. That
+/// happens when the database was restored from a backup made before the upload.
+pub async fn adopt(app: &App, disk: Id, hashes: &[ChunkHash], device: Id) -> Result<()> {
+    let store = app.store_for_disk(disk)?;
+    for &hash in hashes {
+        let _guard = app.lock_chunk(disk, hash).await;
+        if let Some(data) = store.get(&object_key(disk, hash)).await?
+            && ChunkHash::of(&data) == hash
+        {
+            let size = data.len();
+            app.db.run(move |c| meta::record_chunk(c, disk, hash, size, Some(device))).await?;
+            tracing::info!(%hash, "adopted a chunk that was already in the storage");
+        }
+    }
+    Ok(())
+}
+
+/// Purges expired trash and deletes chunks nobody needs any more.
+pub async fn maintenance(app: &App) -> Result<()> {
+    let settings = app.settings();
+    let days = settings.trash_days;
+    let purged = app.db.run(move |c| meta::purge_expired(c, days)).await?;
+    let grace = settings.gc_grace_secs;
+    let garbage = app.db.run(move |c| meta::collect_garbage(c, grace)).await?;
+    let mut removed = 0usize;
+    for (disk, hash) in garbage {
+        let _guard = app.lock_chunk(disk, hash).await;
+        // Forget the chunk first: if deleting the object fails, only space is
+        // wasted, and a new upload of the same data stores it again.
+        if app.db.run(move |c| meta::forget_orphan(c, disk, hash)).await? {
+            match app.store_for_disk(disk)?.delete(&object_key(disk, hash)).await {
+                Ok(()) => removed += 1,
+                Err(e) => tracing::warn!("cannot delete chunk {hash}: {e:#}"),
+            }
+        }
+    }
+    clean_staging(app)?;
+    if purged + removed > 0 {
+        tracing::info!("maintenance removed {purged} trash entries and {removed} chunks");
+    }
+    Ok(())
+}
+
+fn clean_staging(app: &App) -> Result<()> {
+    for entry in std::fs::read_dir(app.config.data_dir.join("staging"))?.flatten() {
+        let old = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .is_ok_and(|t| t.elapsed().is_ok_and(|age| age.as_secs() > 7 * 86_400));
+        if old {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+    Ok(())
+}

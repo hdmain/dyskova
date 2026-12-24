@@ -1,0 +1,44 @@
+[Unit]
+Description=Dyskova storage server
+Documentation=man:systemd.service(5)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=dyskova
+Group=dyskova
+ExecStart=/usr/bin/dyskova-server run
+Restart=on-failure
+RestartSec=2
+StateDirectory=dyskova
+StateDirectoryMode=0700
+UMask=0077
+LimitNOFILE=65536
+
+# The service only needs its data folder and the network. Storage folders
+# outside of /var/lib/dyskova must be allowed with ReadWritePaths= in a drop-in.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target
