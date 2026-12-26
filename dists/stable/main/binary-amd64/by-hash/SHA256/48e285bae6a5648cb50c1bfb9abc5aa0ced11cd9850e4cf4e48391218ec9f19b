@@ -1,0 +1,108 @@
+Package: dyskova-client
+Architecture: amd64
+Version: 0.5.0
+Priority: optional
+Section: net
+Maintainer: Dyskova developers <dyskova@localhost>
+Installed-Size: 11108
+Depends: libc6 (>= 2.35), libgcc-s1, fuse3
+Filename: pool/main/dyskova-client/dyskova-client_0.5.0_amd64.deb
+Size: 3429592
+MD5sum: 733a8509c9fea8b8e5cd9365633a1c21
+SHA1: 3102685757b53ef115feec53782b16ece62dd076
+SHA256: 17ec43ec9599bdddb8de4c5bf37609adf7e2a5f1aa93b868e1adf4de3a038db0
+SHA512: 4a54e79477989307bf6a96f9e252deb295b7211de6d55db6271158efd0e0d2a0ac92d31001f2e887ea6328b24e88720d60d4a967c6cdcdde9e4a04d8041e1081
+Description: virtual disks backed by encrypted cloud storage (client)
+ Mounts virtual disks of a Dyskova server and keeps a small local cache, so
+ files in use open quickly and work offline.
+
+Package: dyskova-client
+Architecture: amd64
+Version: 0.6.0
+Priority: optional
+Section: net
+Maintainer: Dyskova developers <dyskova@localhost>
+Installed-Size: 11868
+Depends: libc6 (>= 2.35), libgcc-s1, ca-certificates, fuse3
+Filename: pool/main/dyskova-client/dyskova-client_0.6.0_amd64.deb
+Size: 3650596
+MD5sum: ecaccdde9defdc882a724e7c2bf9270c
+SHA1: 6bcd5524109eea6608e451b80e9887cf01caa5be
+SHA256: 386ec44c449d0e6bc0c1ed9236d7d24a6da1bb4cdbcabe2d363f46b81808b505
+SHA512: 04876ce85b34478db7f755622a5f71a0a58ea230884bbc1cad86ad7d44bffaffa8693cce9cac1d727df246bd489c36207a31e34644d73deb1205479d39d27d0e
+Description: virtual disks backed by encrypted cloud storage (client)
+ Mounts virtual disks of a Dyskova server and keeps a small local cache, so
+ files in use open quickly and work offline.
+
+Package: dyskova-client
+Architecture: amd64
+Version: 0.7.0
+Priority: optional
+Section: net
+Maintainer: Dyskova developers <dyskova@localhost>
+Installed-Size: 11864
+Depends: libc6 (>= 2.35), libgcc-s1, ca-certificates, fuse3
+Filename: pool/main/dyskova-client/dyskova-client_0.7.0_amd64.deb
+Size: 3649288
+MD5sum: e5d4f04131ccbd2349ca13a71300bada
+SHA1: 48d12435ad39d993700a567942e765046dd7fdf9
+SHA256: 8dc3a1fd46769d3914386b5ee7a3d0e72f72c2f593315e9b62ded97f13e9d04f
+SHA512: 9433343901c252be7d0b62fd33d917bd70d587214d9d629535158a6cf900c387d102aff5540507188e51fef709509bc6f4534fa6a149774b49792bfecc982336
+Description: virtual disks backed by encrypted cloud storage (client)
+ Mounts virtual disks of a Dyskova server and keeps a small local cache, so
+ files in use open quickly and work offline.
+
+Package: dyskova-server
+Architecture: amd64
+Version: 0.5.0
+Priority: optional
+Section: net
+Maintainer: Dyskova developers <dyskova@localhost>
+Installed-Size: 27468
+Depends: libc6 (>= 2.35), libgcc-s1, passwd, ca-certificates
+Filename: pool/main/dyskova-server/dyskova-server_0.5.0_amd64.deb
+Size: 8182964
+MD5sum: 069329d613f0ecf073e3d1f2b9de8bc4
+SHA1: 4471cd396f48e48bb16baae75fc35e81161aac6e
+SHA256: 716db06d3da55c760455823161baae98631d25c4032b5e0460f389405c07bcaa
+SHA512: 021461e94370db4dd7bd32d6bdebc55588f64fa8276b7f62d4d09b243955de8f46a8ef9c8532fd32fdb2deab8e367b812624ab5e2559a0edcd63a0661743cf1b
+Description: virtual disks backed by encrypted cloud storage (server)
+ Stores the chunks of virtual disks in local folders, S3, WebDAV or Google
+ Drive, encrypts them, and offers a web panel over HTTPS.
+
+Package: dyskova-server
+Architecture: amd64
+Version: 0.6.0
+Priority: optional
+Section: net
+Maintainer: Dyskova developers <dyskova@localhost>
+Installed-Size: 27780
+Depends: libc6 (>= 2.35), libgcc-s1, passwd, ca-certificates
+Filename: pool/main/dyskova-server/dyskova-server_0.6.0_amd64.deb
+Size: 8262128
+MD5sum: 6f60358fa3dc59e4407e920920b8ea1b
+SHA1: 6040e96935198e9a4c5c4fdfdb4018779afcf157
+SHA256: dd443ce1fe456dc0541954c335fa810c59e027446e26b4bee3f1c23d015a51fe
+SHA512: 34bf52315a3c28135eb26a8061d6b83eab7c6755d6492ebd15f1bdc04ff1c84a72bdedc739236c01966b2ce713fb6f99f83a5781bef37860a75b19ecaeb893ff
+Description: virtual disks backed by encrypted cloud storage (server)
+ Stores the chunks of virtual disks in local folders, S3, WebDAV or Google
+ Drive, encrypts them, and offers a web panel over HTTPS.
+
+Package: dyskova-server
+Architecture: amd64
+Version: 0.7.0
+Priority: optional
+Section: net
+Maintainer: Dyskova developers <dyskova@localhost>
+Installed-Size: 28172
+Depends: libc6 (>= 2.35), libgcc-s1, passwd, ca-certificates
+Filename: pool/main/dyskova-server/dyskova-server_0.7.0_amd64.deb
+Size: 8374572
+MD5sum: c98e57b868ca5697633924716acae5e9
+SHA1: a5ef0ddacf8fa8201baefec236e8c377c20a040d
+SHA256: 3ebfe2d28f7cfc8562680b87fd635dd93888611badaa975395b62c859c14f199
+SHA512: ed2f46df02fdd3839c03606a528edebcc8c39ee59a9607a8868a525ea3d303e85baf7b8583c8e716f80d7bf497624b0734581029f59444561e683b3e0cb3f5dc
+Description: virtual disks backed by encrypted cloud storage (server)
+ Stores the chunks of virtual disks in local folders, S3, WebDAV or Google
+ Drive, encrypts them, and offers a web panel over HTTPS.
+

@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dyskova packages</title>
+<style>
+body { font: 16px/1.5 system-ui, sans-serif; max-width: 48rem; margin: 3rem auto; padding: 0 1rem; color-scheme: light dark; }
+pre { padding: 1rem; overflow-x: auto; background: color-mix(in srgb, currentColor 8%, transparent); border-radius: 6px; }
+</style>
+<h1>Dyskova packages</h1>
+<p>Version 0.7.0 for Debian 12+ and Ubuntu 22.04+, on x86-64 and ARM64.</p>
+<h2>Add this repository</h2>
+<pre id="add">curl -fsSL https://hdmain.github.io/dyskova/dyskova.gpg | sudo tee /usr/share/keyrings/dyskova.gpg &gt;/dev/null
+echo "deb [signed-by=/usr/share/keyrings/dyskova.gpg] https://hdmain.github.io/dyskova stable main" | sudo tee /etc/apt/sources.list.d/dyskova.list
+sudo apt update</pre>
+<h2>Install</h2>
+<pre>sudo apt install dyskova-server    # on the server
+sudo apt install dyskova-client    # on computers that use the disks</pre>
+<h2>Update</h2>
+<pre>sudo apt update &amp;&amp; sudo apt upgrade</pre>
+<p>Key of the signatures: <code>DD85092CD906677B05EF8485BF1757CC928B351B</code></p>
+<p><a href="https://github.com/hdmain/dyskova">Documentation and source code</a></p>
+</html>

@@ -1,0 +1,38 @@
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA512
+
+Acquire-By-Hash: yes
+Architectures: amd64 arm64
+Codename: stable
+Components: main
+Date: Sat, 26 Dec 2026 19:21:57 +0000
+Label: Dyskova
+Origin: Dyskova
+Suite: stable
+MD5Sum:
+ de0096a26c84032f5bc89ad80b6bb089             4786 main/binary-amd64/Packages
+ 394016300ce210015100889d33dcdb9c             1618 main/binary-amd64/Packages.gz
+ 9ef1731e40049c5f218b97dd05134e25             4785 main/binary-arm64/Packages
+ 64ea739be5b26cec796966277d63b018             1622 main/binary-arm64/Packages.gz
+SHA1:
+ 5f7e96111159a8037c82f665d9905b4464fffd16             4786 main/binary-amd64/Packages
+ 33a4960bd9c83835f392381e0bb1e8a3c0fceacc             1618 main/binary-amd64/Packages.gz
+ 0cd9329ae950f2b42e161bdb2d05863211c176d4             4785 main/binary-arm64/Packages
+ 95b1ad51b25432678f05a3a0cc106c2b79e1aa3c             1622 main/binary-arm64/Packages.gz
+SHA256:
+ 48e285bae6a5648cb50c1bfb9abc5aa0ced11cd9850e4cf4e48391218ec9f19b             4786 main/binary-amd64/Packages
+ 4c1abdaf47551971ba4d4cf247e3a72f512f95c38e6f1c179a0c2c2051878c9b             1618 main/binary-amd64/Packages.gz
+ ebd98ae58b930c43120fa13228b9ebe0bbe4e4a91fce72b0840ccc1b89bf1b78             4785 main/binary-arm64/Packages
+ c7d8c23030ba438b5924a13092aaf5f8ded0508fd557f43c0e97c7e84b092696             1622 main/binary-arm64/Packages.gz
+SHA512:
+ 49058e46d45d01f25b1d64c79527db7efa60e0ccd49286193a8f3f4dd24c6a8eecf8a7859fa113c71adab947da0f94d57b9f313a40003cd45dcfaabfb24063e7             4786 main/binary-amd64/Packages
+ feb4a3798ca4b14d095f9e6375c9fc0fbe3b1ae4dfd585334ca27aabc36b6e66c9406bde8e8bb266f834398feacbdc886d12bf3e4a0d1d1c0cb474974cfd66bf             1618 main/binary-amd64/Packages.gz
+ 6c7c289e5281ba0e078844acd2c10821425a8f9beb95c8cd55c19d1c65ce445b3bf088f0963d27693982edaf79d06d0f9fff0c2c4db5fc92de1ffe274d50b925             4785 main/binary-arm64/Packages
+ 39bf71006a3ebea038f920db6f36effd1a91f9be44fdc056d16b14ff80afb819cd12e21100c5be153b0c0de96eba7f51dd7b40095373841dce8294cfd2f524d8             1622 main/binary-arm64/Packages.gz
+-----BEGIN PGP SIGNATURE-----
+
+iHUEARYKAB0WIQTdhQks2QZnewXvhIW/F1fMkos1GwUCazAT1QAKCRC/F1fMkos1
+G9JNAQCGuilVYCLeKjjMhHhYg6x7QMh1iWZdKJtfWcZpGJgGHQD+I3iNZveq0FRu
+fIDNqB9ELaGhpOxEbrh9W3QqavdT+wk=
+=YiNE
+-----END PGP SIGNATURE-----
