@@ -234,6 +234,22 @@
   the fingerprint of the server through the helper.
 - **Another address of the same server does not need a remount**, so open files stay open.
 
+## Upload links
+
+- **HTTP and not scp.** An SSH server inside Dyskova would be a second way to sign in on another port,
+  and would not pass a Cloudflare Tunnel. `curl`, `tar` and a browser are already there on the
+  systems that have `scp`.
+- **The secret is part of the address**, so that the link alone is enough. It has 160 random bits, only
+  its hash is stored, and it can only add files.
+- **A folder is a `tar` stream** that the server unpacks. That is one command and one request, keeps
+  times and rights, and works from Windows as well. An archive without its end marker is refused,
+  because it was cut off.
+- **The page sends pieces of 16 MiB.** Cloudflare refuses requests above 100 MB, and an interruption
+  costs only one piece. Chunks of unfinished files are kept for two days.
+- **`curl` checks the public key of the server** (`--pinnedpubkey`), because `-k` alone would accept
+  anybody.
+- **Links are removed when a metadata backup is restored**, or a used one would work again.
+
 ## Packages
 
 - **The APT repository is signed** with a key made only for it and read from a secret of GitHub.

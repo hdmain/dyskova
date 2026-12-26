@@ -23,6 +23,23 @@ Work happens in five stages, one commit each. To resume, read this file, then
 - During development: a separate WSL distro named `dyskova-test` (Debian 13, systemd,
   FUSE) on the development PC. The results of the stages below come from there.
 
+## Version 0.7.0: upload links
+
+A computer without Dyskova can send files to a disk with a link from the panel or from
+`dyskova-server upload-link`: in a browser, or with `curl` and `tar`.
+
+- `tests/e2e/11_uploads.sh` uses the commands exactly as the server shows them: a file, a folder with
+  300 files, hard links and files with holes, a wrong server key, broken transfers, a server killed
+  during a transfer, a full disk, and removal of what refused files left behind.
+- The browser suite sends files and a folder through the page, runs the command from the panel and
+  checks that a used and a deleted link stop working.
+- **Windows 11**, PowerShell 5.1, with the `curl` and `tar` of Windows: file, folder, names with Polish
+  letters, a wrong server key.
+- Found by the tests: an archive that was cut off within a file left a part of that file as if it were
+  complete. The size is compared now.
+
+Not tested: macOS, Windows 10, and upload links through a real Cloudflare Tunnel.
+
 ## Version 0.6.0: Cloudflare Tunnel and an APT repository
 
 Devices and Proxmox can reach the server through its web port, so also through a Cloudflare Tunnel

@@ -132,6 +132,27 @@ CREATE TRIGGER pbs_chunk_changed AFTER UPDATE OF stored, orphaned_at ON pbs_chun
         - IIF(OLD.orphaned_at IS NULL, OLD.stored, 0) WHERE disk = NEW.disk;
 END;
 "#,
+    // Upload links, and files that arrive through them in several pieces.
+    r#"
+CREATE TABLE upload_links (
+    id BLOB PRIMARY KEY, secret_hash BLOB NOT NULL UNIQUE, name TEXT NOT NULL,
+    disk BLOB NOT NULL REFERENCES disks(id) ON DELETE CASCADE,
+    user_id BLOB NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    folder TEXT NOT NULL, once INTEGER NOT NULL, created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL, closed_at INTEGER, used_at INTEGER,
+    files INTEGER NOT NULL DEFAULT 0, bytes INTEGER NOT NULL DEFAULT 0
+) WITHOUT ROWID;
+CREATE TABLE upload_files (
+    id BLOB PRIMARY KEY, link BLOB NOT NULL REFERENCES upload_links(id) ON DELETE CASCADE,
+    path TEXT NOT NULL, size INTEGER, mtime INTEGER NOT NULL, changed_at INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX upload_files_link ON upload_files (link);
+CREATE TABLE upload_chunks (
+    file BLOB NOT NULL REFERENCES upload_files(id) ON DELETE CASCADE, idx INTEGER NOT NULL,
+    disk BLOB NOT NULL, hash BLOB NOT NULL, size INTEGER NOT NULL, PRIMARY KEY (file, idx)
+) WITHOUT ROWID;
+CREATE INDEX upload_chunks_hash ON upload_chunks (disk, hash);
+"#,
 ];
 
 pub struct Db {

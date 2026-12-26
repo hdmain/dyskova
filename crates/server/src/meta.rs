@@ -419,6 +419,72 @@ fn apply(c: &Connection, disk: Id, device: &str, op: &Op) -> Result<OpResult> {
     }
 }
 
+/// Finds a folder or creates it.
+pub fn folder(
+    c: &Connection,
+    disk: Id,
+    parent: Id,
+    name: &str,
+    mode: u32,
+    device: &str,
+) -> Result<Id> {
+    if let Some(found) = child(c, disk, parent, name)? {
+        if found.kind != Kind::Dir {
+            bail!("{name:?} is a file on the disk, not a folder");
+        }
+        return Ok(found.id);
+    }
+    let op = Op::Create {
+        id: Id::random(),
+        parent,
+        name: name.to_owned(),
+        kind: Kind::Dir,
+        mode,
+        mtime_ns: now_ns(),
+        target: None,
+    };
+    match apply(c, disk, device, &op)? {
+        OpResult::Applied(node) | OpResult::Merged(node) => Ok(node.id),
+        other => bail!("the folder {name:?} was not created: {other:?}"),
+    }
+}
+
+/// Adds a file whose chunks are stored. An equal file is left alone, and a different one with
+/// the same name stays as well. Returns nothing if the disk is full.
+#[expect(clippy::too_many_arguments)]
+pub fn add_file(
+    c: &Connection,
+    disk: Id,
+    parent: Id,
+    name: &str,
+    size: u64,
+    chunks: &ChunkList,
+    mode: u32,
+    mtime_ns: i64,
+    device: &str,
+) -> Result<Option<NodeInfo>> {
+    if let Some(found) = child(c, disk, parent, name)?
+        && found.kind == Kind::File
+        && found.size == size
+        && chunk_list(c, disk, found.id)? == *chunks
+    {
+        return Ok(Some(found));
+    }
+    let (id, name) = (Id::random(), name.to_owned());
+    let kind = Kind::File;
+    let create = Op::Create { id, parent, name, kind, mode, mtime_ns, target: None };
+    let created = apply(c, disk, device, &create)?;
+    if !matches!(created, OpResult::Applied(_)) {
+        bail!("the file was not created: {created:?}");
+    }
+    let commit = Op::Commit { id, base_rev: 0, size, mtime_ns, chunks: chunks.clone() };
+    match apply(c, disk, device, &commit)? {
+        OpResult::Applied(node) => Ok(Some(node)),
+        OpResult::Retry(_) => Ok(None),
+        other => bail!("the file was not stored: {other:?}"),
+    }
+}
+
 /// Applies one operation exactly once, even when the client sends it again
 /// because the answer got lost.
 pub fn apply_once(
@@ -610,7 +676,9 @@ pub fn collect_garbage(c: &Connection, before: i64) -> Result<Vec<(Id, ChunkHash
     const UNUSED: &str = "NOT EXISTS (SELECT 1 FROM node_chunks n
              WHERE n.disk = chunks.disk AND n.hash = chunks.hash)
          AND NOT EXISTS (SELECT 1 FROM leases l JOIN devices d ON d.id = l.device
-             WHERE l.disk = chunks.disk AND l.hash = chunks.hash AND d.revoked = 0)";
+             WHERE l.disk = chunks.disk AND l.hash = chunks.hash AND d.revoked = 0)
+         AND NOT EXISTS (SELECT 1 FROM upload_chunks p
+             WHERE p.disk = chunks.disk AND p.hash = chunks.hash)";
     c.execute(
         &format!(
             "UPDATE chunks SET orphaned_at = NULL WHERE orphaned_at IS NOT NULL AND NOT ({UNUSED})"
@@ -630,7 +698,8 @@ pub fn collect_garbage(c: &Connection, before: i64) -> Result<Vec<(Id, ChunkHash
 pub fn forget_orphan(c: &Connection, disk: Id, hash: ChunkHash) -> Result<bool> {
     Ok(c.execute(
         "DELETE FROM chunks WHERE disk = ?1 AND hash = ?2 AND orphaned_at IS NOT NULL
-         AND NOT EXISTS (SELECT 1 FROM node_chunks WHERE disk = ?1 AND hash = ?2)",
+         AND NOT EXISTS (SELECT 1 FROM node_chunks WHERE disk = ?1 AND hash = ?2)
+         AND NOT EXISTS (SELECT 1 FROM upload_chunks WHERE disk = ?1 AND hash = ?2)",
         params![disk.0, hash.0],
     )? > 0)
 }

@@ -2,7 +2,7 @@
 
 use crate::app::App;
 use crate::backup;
-use crate::{meta, pbs};
+use crate::{meta, pbs, uploads};
 use anyhow::{Context, Result, bail};
 use bytes::Bytes;
 use dyskova_common::ids::{ChunkHash, Id};
@@ -63,6 +63,7 @@ pub async fn adopt(app: &App, disk: Id, hashes: &[ChunkHash], device: Id) -> Res
 pub async fn maintenance(app: &Arc<App>) -> Result<()> {
     let settings = app.settings();
     let days = settings.trash_days;
+    app.db.run(uploads::clean).await?;
     let purged = app.db.run(move |c| meta::purge_expired(c, days)).await?;
     let mut before = dyskova_common::now_secs() - settings.gc_grace_secs as i64;
     // The newest metadata backup must never refer to a deleted chunk.

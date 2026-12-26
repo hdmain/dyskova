@@ -849,7 +849,7 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "dyskova-client"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "bytes",
@@ -878,7 +878,7 @@ dependencies = [
 
 [[package]]
 name = "dyskova-common"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -907,7 +907,7 @@ dependencies = [
 
 [[package]]
 name = "dyskova-server"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "aes-gcm",
  "aes-siv",
@@ -946,6 +946,7 @@ dependencies = [
  "sha2",
  "subtle",
  "suppaftp",
+ "tar",
  "tempfile",
  "thiserror",
  "time",
@@ -963,7 +964,7 @@ dependencies = [
 
 [[package]]
 name = "dyskova-tray"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "dyskova-common",
  "native-windows-gui",
@@ -1024,6 +1025,16 @@ name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
+
+[[package]]
+name = "filetime"
+version = "0.2.30"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e1255e7a9f1902190d4c10a75f2f7f495d3d3ce13e9ba26e6c48683a0f4dbed7"
+dependencies = [
+ "cfg-if",
+ "libc",
+]
 
 [[package]]
 name = "find-msvc-tools"
@@ -3287,6 +3298,16 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "tar"
+version = "0.4.47"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "371538b942cd836601a670383ddda29bd103594ebfeec5b0aa66e3de8365287c"
+dependencies = [
+ "filetime",
+ "libc",
 ]
 
 [[package]]

@@ -388,3 +388,233 @@ async fn setup_needs_the_code_and_the_recovery_key() {
     let again = panel.call(&nobody, "POST", "/setup/start", start(&code)).await;
     assert_eq!(again.status, StatusCode::BAD_REQUEST);
 }
+
+/// A panel with a disk of ann that stores its data in a folder.
+fn with_disk(size: u64) -> (Panel, tempfile::TempDir, Id) {
+    let panel = Panel::with_users();
+    let dir = tempfile::tempdir().unwrap();
+    let app = &panel.web.app;
+    let config = crate::storage::StorageConfig::Local { path: dir.path().to_owned() };
+    let make = |c: &rusqlite::Connection| {
+        crate::storage::save(c, None, "s", &config, false)?;
+        crate::meta::create_disk(c, "data", auth::user_by_name(c, "ann")?, "s", size)
+    };
+    let disk = app.db.tx(make).unwrap();
+    (panel, dir, disk)
+}
+
+impl Panel {
+    async fn send(&self, method: &str, uri: &str, body: impl Into<Body>) -> (StatusCode, String) {
+        let mut request = Request::builder().method(method).uri(uri).body(body.into()).unwrap();
+        request.extensions_mut().insert(ConnectInfo::<SocketAddr>("192.0.2.7:1".parse().unwrap()));
+        let response = self.router.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let raw = axum::body::to_bytes(response.into_body(), 1 << 20).await.unwrap();
+        (status, String::from_utf8(raw.to_vec()).unwrap())
+    }
+
+    async fn link(&self, who: &Browser, disk: Id, once: bool) -> String {
+        let new = json!({ "disk": disk.to_string(), "folder": "in/box", "valid_secs": 3600,
+                          "once": once });
+        let made = self.call(who, "POST", "/uploads", new).await;
+        assert_eq!(made.status, StatusCode::OK, "{}", made.body);
+        assert!(made.body["pin"].as_str().unwrap().starts_with("sha256//"));
+        made.body["path"].as_str().unwrap().to_owned()
+    }
+
+    /// Paths and contents of all files on a disk.
+    async fn files(&self, disk: Id) -> std::collections::BTreeMap<String, Vec<u8>> {
+        let (nodes, ..) = self.web.app.db.read(|c| crate::meta::changes(c, disk, 0)).unwrap();
+        let mut out = std::collections::BTreeMap::new();
+        for file in nodes.iter().filter(|n| n.chunks.is_some()) {
+            let (mut path, mut at) = (file.name.clone(), file.parent);
+            while let Some(up) = nodes.iter().find(|n| n.id == at && at != Id::ROOT) {
+                path = format!("{}/{path}", up.name);
+                at = up.parent;
+            }
+            let mut data = Vec::new();
+            for hash in file.chunks.iter().flatten().flatten() {
+                data.extend(crate::chunks::load(&self.web.app, disk, *hash).await.unwrap());
+            }
+            assert_eq!(data.len() as u64, file.size);
+            out.insert(path, data);
+        }
+        out
+    }
+}
+
+fn archive(entries: &[(&str, tar::EntryType, &str)]) -> Vec<u8> {
+    let mut tar = tar::Builder::new(Vec::new());
+    for (path, kind, content) in entries {
+        let mut header = tar::Header::new_gnu();
+        header.as_old_mut().name[..path.len()].copy_from_slice(path.as_bytes());
+        header.set_entry_type(*kind);
+        header.set_mode(0o640);
+        header.set_mtime(1000);
+        let is_link = kind.is_hard_link() || kind.is_symlink();
+        header.set_size(if is_link { 0 } else { content.len() as u64 });
+        if is_link {
+            header.set_link_name(content).unwrap();
+        }
+        header.set_cksum();
+        tar.append(&header, if is_link { &[][..] } else { content.as_bytes() }).unwrap();
+    }
+    tar.into_inner().unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_takes_one_file() {
+    let (panel, _dir, disk) = with_disk(1 << 30);
+    let ann = panel.sign_in("ann", ADMIN).await;
+    let link = panel.link(&ann, disk, true).await;
+    let big: Vec<u8> = (0..9_000_000u32).map(|i| (i / 7) as u8).collect();
+    for bad in ["..", "a/../../b", "%2e%2e/x"] {
+        let (status, text) = panel.send("PUT", &format!("{link}{bad}"), "x").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}: {text}");
+    }
+    let (status, _) = panel.send("PUT", "/up/wrong/a", "x").await;
+    assert_eq!(status, StatusCode::GONE);
+    let (status, text) = panel.send("PUT", &format!("{link}sub/a%20b.bin"), big.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let (status, _) = panel.send("PUT", &format!("{link}second"), "x").await;
+    assert_eq!(status, StatusCode::GONE, "it works once");
+    assert_eq!(panel.files(disk).await, [("in/box/sub/a b.bin".into(), big)].into());
+    let list = panel.call(&ann, "GET", "/uploads", Value::Null).await.body;
+    assert_eq!((&list[0]["state"], &list[0]["bytes"]), (&json!("used"), &json!(9_000_000)));
+    let secret = link.trim_matches('/').rsplit('/').next().unwrap();
+    assert!(!list.to_string().contains(secret));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_overwritten() {
+    let (panel, _dir, disk) = with_disk(1 << 30);
+    let link = panel.link(&panel.sign_in("ann", ADMIN).await, disk, false).await;
+    for text in ["one", "one", "two", ""] {
+        assert_eq!(panel.send("PUT", &format!("{link}a.txt"), text).await.0, StatusCode::OK);
+    }
+    let files = panel.files(disk).await;
+    assert_eq!(files.len(), 3, "an equal file is not stored twice: {files:?}");
+    assert_eq!(files["in/box/a.txt"], b"one");
+    let (status, _) = panel.send("PUT", &format!("{link}a.txt/below"), "x").await;
+    assert!(!status.is_success(), "a file is not a folder");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_arrives_as_an_archive() {
+    use tar::EntryType as T;
+    let (panel, _dir, disk) = with_disk(1 << 30);
+    let link = panel.link(&panel.sign_in("ann", ADMIN).await, disk, true).await;
+    let raw = archive(&[
+        ("./", T::Directory, ""),
+        ("./d/", T::Directory, ""),
+        ("./d/a", T::Regular, "first"),
+        ("/d/same", T::Link, "./d/a"),
+        ("d/empty", T::Regular, ""),
+        ("../out", T::Regular, "no"),
+        ("d/link", T::Symlink, "/etc/passwd"),
+    ]);
+    let (status, text) = panel.send("PUT", &link, "just text").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(text.contains("not an uncompressed tar archive"), "{text}");
+    // Cut off after a complete file, as when tar was stopped.
+    let (status, text) = panel.send("PUT", &link, raw[..2560].to_vec()).await;
+    assert!(status == StatusCode::BAD_REQUEST && text.contains("too early"), "{status} {text}");
+    // Cut off within a file, after its first three bytes.
+    let inside = archive(&[("d/", T::Directory, ""), ("d/a", T::Regular, "first")]);
+    let (status, text) = panel.send("PUT", &link, inside[..1027].to_vec()).await;
+    assert!(status == StatusCode::BAD_REQUEST && text.contains("too early"), "{status} {text}");
+    assert_eq!(panel.files(disk).await.len(), 2, "only the complete files of the first attempt");
+    let (status, text) = panel.send("PUT", &link, raw).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert!(text.contains("3 files") && text.contains("../out") && text.contains("d/link"));
+    let file = |name: &str, data: &str| (format!("in/box/d/{name}"), data.as_bytes().to_vec());
+    let all = [file("a", "first"), file("same", "first"), file("empty", "")];
+    assert_eq!(panel.files(disk).await, all.into(), "nothing twice and nothing outside");
+    assert_eq!(panel.send("PUT", &link, "x").await.0, StatusCode::GONE);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_browser_sends_pieces_and_continues() {
+    const CHUNK: usize = dyskova_common::CHUNK_SIZE;
+    let (panel, _dir, disk) = with_disk(1 << 30);
+    let link = panel.link(&panel.sign_in("ann", ADMIN).await, disk, true).await;
+    let api = format!("/api{}", link.trim_end_matches('/'));
+    let data: Vec<u8> = (0..2 * CHUNK + 5).map(|i| (i / 1000) as u8).collect();
+    let new = json!({ "path": "p/x", "size": data.len(), "mtime": 5 });
+    let start = async || {
+        let mut request = Request::post(format!("{api}/files"))
+            .header("content-type", "application/json")
+            .body(Body::from(new.to_string()))
+            .unwrap();
+        request.extensions_mut().insert(ConnectInfo::<SocketAddr>("192.0.2.7:1".parse().unwrap()));
+        let answer = panel.router.clone().oneshot(request).await.unwrap();
+        let raw = axum::body::to_bytes(answer.into_body(), 1 << 20).await.unwrap();
+        serde_json::from_slice::<Value>(&raw).unwrap()
+    };
+    let first = start().await;
+    let file = format!("{api}/files/{}", first["file"].as_str().unwrap());
+    let put = async |at: usize, part: &[u8]| {
+        panel.send("PUT", &format!("{file}/{at}"), part.to_vec()).await.0
+    };
+    let bad = StatusCode::BAD_REQUEST;
+    assert_eq!(put(1, &data[CHUNK..2 * CHUNK]).await, bad, "a gap");
+    assert_eq!(put(0, &data[..100]).await, bad, "too short");
+    assert_eq!(put(0, &data[..CHUNK]).await, StatusCode::OK);
+    assert_eq!(panel.send("POST", &file, "").await.0, bad, "not complete");
+    // Unfinished data is not garbage.
+    let app = &panel.web.app;
+    let settings = Settings { gc_grace_secs: 0, ..Default::default() };
+    app.save_settings(&settings).unwrap();
+    crate::chunks::maintenance(app).await.unwrap();
+    assert_eq!(start().await, json!({ "file": first["file"], "next": 1 }));
+    assert_eq!(put(1, &data[CHUNK..]).await, StatusCode::OK);
+    assert_eq!(put(3, b"more").await, bad, "too long");
+    assert_eq!(panel.send("POST", &file, "").await.0, StatusCode::OK);
+    assert_eq!(panel.files(disk).await, [("in/box/p/x".into(), data)].into());
+    assert_eq!(panel.send("POST", &api, "").await.0, StatusCode::OK);
+    assert_eq!(panel.send("GET", &api, "").await.0, StatusCode::GONE);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn links_respect_room_access_and_owners() {
+    let (panel, _dir, disk) = with_disk(5 << 20);
+    let (ann, bob) = (panel.sign_in("ann", ADMIN).await, panel.sign_in("bob", USER).await);
+    let app = &panel.web.app;
+    let new = json!({ "disk": disk.to_string(), "folder": "", "valid_secs": 60, "once": true });
+    let refused = panel.call(&bob, "POST", "/uploads", new.clone()).await;
+    assert_eq!(refused.status, StatusCode::NOT_FOUND, "not a disk of bob");
+    let share = |c: &rusqlite::Connection| {
+        c.execute(
+            "INSERT INTO disk_access VALUES (?1, ?2)",
+            [disk.0, auth::user_by_name(c, "bob")?.0],
+        )?;
+        Ok(())
+    };
+    app.db.tx(share).unwrap();
+    let link = panel.link(&bob, disk, false).await;
+    let ann_link = panel.link(&ann, disk, true).await;
+    let (status, _) = panel.send("PUT", &format!("{link}big"), vec![1; 6 << 20]).await;
+    assert_eq!(status, StatusCode::INSUFFICIENT_STORAGE);
+    assert_eq!(panel.send("PUT", &format!("{link}ok"), vec![1; 5 << 20]).await.0, StatusCode::OK);
+    let rows =
+        |sql: &str| app.db.read(|c| Ok(c.query_row(sql, [], |r| r.get::<_, i64>(0))?)).unwrap();
+    assert_eq!(rows("SELECT COUNT(*) FROM upload_files"), 0, "nothing stays behind");
+
+    let list = panel.call(&bob, "GET", "/uploads", Value::Null).await.body;
+    assert_eq!(list.as_array().unwrap().len(), 1, "only his own");
+    let all = panel.call(&ann, "GET", "/uploads", Value::Null).await.body;
+    let foreign = all.as_array().unwrap().iter().find(|l| l["user"] == "ann").unwrap();
+    let path = format!("/uploads/{}", foreign["id"].as_str().unwrap());
+    assert!(panel.call(&bob, "DELETE", &path, json!({})).await.status.is_client_error());
+    assert_eq!(panel.call(&ann, "DELETE", &path, json!({})).await.status, StatusCode::OK);
+    assert_eq!(panel.send("PUT", &format!("{ann_link}x"), "").await.0, StatusCode::GONE);
+
+    app.db.tx(|c| Ok(c.execute("DELETE FROM disk_access", [])?)).unwrap();
+    assert_eq!(panel.send("PUT", &format!("{link}x"), "").await.0, StatusCode::GONE, "no access");
+    app.db.tx(share).unwrap();
+    assert_eq!(panel.send("PUT", &format!("{link}x"), "").await.0, StatusCode::OK);
+    app.db.tx(|c| Ok(c.execute("UPDATE upload_links SET expires_at = 1", [])?)).unwrap();
+    assert_eq!(panel.send("PUT", &format!("{link}y"), "").await.0, StatusCode::GONE, "expired");
+    crate::chunks::maintenance(app).await.unwrap();
+    assert_eq!(rows("SELECT COUNT(*) FROM upload_links"), 0, "old links are forgotten");
+}

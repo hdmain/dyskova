@@ -43,6 +43,7 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 subtle.workspace = true
+tar = { version = "0.4", default-features = false }
 suppaftp = { version = "13.1", default-features = false, features = ["deprecated", "tokio-rustls-aws-lc-rs"] }
 thiserror.workspace = true
 tokio.workspace = true

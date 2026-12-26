@@ -255,6 +255,7 @@ const PAGES = {
   dashboard: { title: 'Dashboard', icon: 'dashboard', draw: dashboardPage },
   disks: { title: 'Virtual disks', group: 'Data', draw: disksPage },
   storages: { title: 'Storage', group: 'Data', admin: true, draw: storagesPage },
+  uploads: { title: 'Upload links', group: 'Data', draw: uploadsPage },
   trash: { title: 'Trash', group: 'Data', draw: trashPage },
   backups: { title: 'Backups', group: 'Data', admin: true, draw: backupsPage },
   proxmox: { title: 'Proxmox', group: 'Data', draw: proxmoxPage },
@@ -621,6 +622,62 @@ async function proxmoxPage(main) {
     ],
   });
   main.append(note, backups.node, h('section', { className: 'panel' }, h('h2', {}, 'Connect Proxmox'), how), tokens.node);
+}
+
+/** A command with a button that copies it. */
+function command(id, text) {
+  const code = h('code', { className: 'mono', id }, text);
+  return h('div', { className: 'command' }, code, h('button', { className: 'btn', type: 'button', onclick: async () => {
+    try { await navigator.clipboard.writeText(text); toast('Copied'); } catch { getSelection().selectAllChildren(code); toast('Press Ctrl+C to copy'); }
+  } }, 'Copy'));
+}
+
+function showLink(made) {
+  const url = location.origin + made.path;
+  // Behind a proxy the certificate is that of the proxy.
+  const trust = made.pin && !viaProxy() ? `-k --pinnedpubkey "${made.pin}" ` : '';
+  dialog('Upload link', [h('p', {}, 'Open this link in a browser on the other computer, or use a command below. The link is shown only now.'),
+    command('upload-url', url),
+    h('p', {}, 'Send a file from Linux or macOS'), command('upload-file', `curl ${trust}-T FILE "${url}"`),
+    h('p', {}, 'Send a folder from Linux or macOS'), command('upload-folder', `tar cf - FOLDER | curl ${trust}-T - "${url}"`),
+    h('p', {}, 'Send a file from Windows 11'), command('upload-file-win', `curl.exe ${trust}-T "FILE" "${url}"`),
+    h('p', {}, 'Send a folder from Windows 11'), command('upload-folder-win', `cmd /c 'tar -cf - "FOLDER" | curl.exe ${trust}-T - "${url}"'`),
+    h('p', { className: 'muted' }, 'Replace FILE and FOLDER with a name or path. ',
+      viaProxy() ? 'Cloudflare refuses more than 100 MB in one command on most plans. The page in the browser has no such limit.' : 'With Windows 10 use the browser.')], true);
+}
+
+const VALID = [[3600, '1 hour'], [86400, '1 day'], [7 * 86400, '7 days'], [30 * 86400, '30 days']];
+
+async function uploadsPage(main) {
+  const t = table({
+    empty: 'There is no upload link yet. With one, a computer without Dyskova can send files to a disk.', load: () => api('GET', '/uploads'), refresh: 10,
+    columns: [
+      { title: 'Created', value: (l) => -l.created_at, show: (l) => date(l.created_at) },
+      { title: 'State', value: (l) => l.state, show: (l) => (l.state === 'open' ? badge('ok', 'Open') : badge('off', l.state === 'used' ? 'Used' : 'Expired')) },
+      { title: 'Note', value: (l) => l.name, show: (l) => l.name || '–' },
+      { title: 'Goes to', value: (l) => l.disk, show: (l) => `${l.disk}: /${l.folder}` },
+      { title: 'Works', value: (l) => l.expires_at, show: (l) => `${l.once ? 'once, ' : ''}until ${date(l.expires_at)}` },
+      { title: 'Files', right: true, value: (l) => l.files, show: (l) => l.files.toLocaleString() },
+      { title: 'Received', right: true, value: (l) => l.bytes, show: (l) => bytes(l.bytes) },
+      ...(isAdmin() ? [{ title: 'User', value: (l) => l.user, show: (l) => l.user }] : []),
+    ],
+    tools: [
+      { text: 'Create link', icon: 'add', run: async () => {
+        const disks = await api('GET', '/disks');
+        if (!disks.length) { toast('Create a virtual disk first'); return; }
+        formDialog('Create upload link', [
+          { name: 'disk', label: 'Virtual disk', type: 'select', options: disks.map((d) => [d.id, d.name]) },
+          { name: 'folder', label: 'Folder', value: 'Received', hint: 'It is created when something arrives. Leave it empty for the top of the disk.' },
+          { name: 'valid_secs', label: 'Works for', type: 'select', value: 86400, options: VALID },
+          { name: 'once', label: 'Close after the first transfer', type: 'check', value: true, hint: 'One file or folder with a command, or everything chosen at once in the browser.' },
+          { name: 'name', label: 'Note', hint: 'Optional. The sender sees it too.' },
+        ], 'Create', async (v) => { const made = await api('POST', '/uploads', { ...v, valid_secs: Number(v.valid_secs) }); t.reload(); showLink(made); },
+        'Whoever has the link can add files to this folder, but cannot see or change anything on the disk.');
+      } },
+      { text: 'Delete', icon: 'remove', needs: () => true, run: (l) => ask('Delete upload link', 'The link stops working at once. Files that arrived stay on the disk.', 'Delete', async () => { await api('DELETE', `/uploads/${l.id}`); toast('Link deleted'); t.reload(); }) },
+    ],
+  });
+  main.append(t.node);
 }
 
 async function devicesPage(main) {

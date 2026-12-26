@@ -7,6 +7,7 @@ pub mod setup;
 #[cfg(test)]
 mod tests;
 mod tunnel;
+pub mod upload;
 
 use crate::app::App;
 use crate::auth::{self, Role};
@@ -53,6 +54,8 @@ pub struct Web {
     new_totp: Mutex<HashMap<Id, Vec<u8>>>,
     /// Limits the connections of devices and Proxmox through this port.
     tunnels: Arc<tokio::sync::Semaphore>,
+    /// Limits the transfers through upload links.
+    uploads: tokio::sync::Semaphore,
     stop: CancellationToken,
 }
 
@@ -150,6 +153,7 @@ impl Web {
             setup: tokio::sync::Mutex::default(),
             new_totp: Mutex::default(),
             tunnels: Arc::new(tokio::sync::Semaphore::new(1024)),
+            uploads: tokio::sync::Semaphore::new(16),
             stop,
         })
     }
@@ -264,7 +268,12 @@ fn router(web: Shared, custom_cert: bool) -> Router {
         .route("/app.js", asset("text/javascript", include_str!("../../assets/app.js")))
         .route("/style.css", asset("text/css", include_str!("../../assets/style.css")))
         .route("/logo.svg", asset("image/svg+xml", include_str!("../../assets/logo.svg")))
-        .nest("/api", api::routes().merge(setup::routes()).merge(proxmox::routes()))
+        .route("/send.js", asset("text/javascript", include_str!("../../assets/send.js")))
+        .merge(upload::public_routes(include_str!("../../assets/send.html")))
+        .nest(
+            "/api",
+            api::routes().merge(setup::routes()).merge(proxmox::routes()).merge(upload::routes()),
+        )
         .route("/tunnel/{service}", get(tunnel::open))
         .fallback(|| async { ApiError::not_found("this page") })
         .layer(axum::extract::DefaultBodyLimit::max(64 * 1024))

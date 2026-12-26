@@ -393,7 +393,7 @@ async fn delete_disk(
     ok()
 }
 
-fn own_disk(web: &Shared, user: &User, disk: &str) -> ApiResult<Id> {
+pub fn own_disk(web: &Shared, user: &User, disk: &str) -> ApiResult<Id> {
     let disk = id(disk)?;
     let allowed =
         user.role == Role::Admin || web.app.db.read(|c| meta::may_access(c, disk, user.id))?;

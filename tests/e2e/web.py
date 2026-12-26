@@ -212,6 +212,41 @@ try:
     check('"trash_days": 14' in saved and '"aes-256-gcm"' in saved, "settings reach the server")
     b.fill(trash_days="0"); b.click("Save settings"); b.see("between 1 and 3650"); ok("invalid settings are refused")
 
+    step("upload links")
+    b.page("Upload links", "uploads"); b.see("There is no upload link yet"); b.click("Create link"); b.fill(folder="../x"); b.click("Create"); b.see("folder is not valid")
+    b.fill(folder="from/phone", name="photos"); b.shot("upload-create"); b.click("Create")
+    url = b.wait("link", lambda: b.d.find_element(By.ID, "upload-url").text); b.shot("upload-link")
+    command = b.d.find_element(By.ID, "upload-file").text
+    b.top().find_element(By.CSS_SELECTOR, "[aria-label=Close]").click(); b.see("Open"); b.see("data: /from/phone")
+    guest = Browser(url=url); others.append(guest)
+    guest.see("choose everything at once"); guest.shot("send")
+    big = os.urandom((21 << 20) + 5)
+    os.makedirs(f"{WORK}/album/deep")
+    with open(f"{WORK}/zdjęcie 1#?.bin", "wb") as f: f.write(big)
+    open(f"{WORK}/empty.txt", "w").close()
+    with open(f"{WORK}/album/deep/a.txt", "w") as f: f.write("in a folder")
+    guest.d.execute_script("document.querySelectorAll('input[type=file]').forEach((i) => i.classList.remove('hidden'))")
+    guest.d.find_element(By.NAME, "files").send_keys(f"{WORK}/zdjęcie 1#?.bin\n{WORK}/empty.txt")
+    guest.see("Everything was sent. This link is now closed.", 30); guest.shot("send-done")
+    got = f"{WORK}/mnt-a/from/phone"
+    def read(path):
+        with open(path, "rb") as f: return f.read()
+    b.wait("the files on the device", lambda: read(f"{got}/zdjęcie 1#?.bin") == big and read(f"{got}/empty.txt") == b""); ok("files sent in a browser appear on the device")
+    b.see("Used"); b.see("21.0 MiB"); guest.d.refresh(); guest.see("This link was used"); ok("the link works once")
+    b.click("Create link"); b.fill(folder="", once=False); b.click("Create")
+    url = b.wait("link", lambda: b.d.find_element(By.ID, "upload-url").text); command = b.d.find_element(By.ID, "upload-folder").text
+    b.top().find_element(By.CSS_SELECTOR, "[aria-label=Close]").click()
+    guest.d.get(url); guest.see("Drop files")
+    guest.d.execute_script("document.querySelectorAll('input[type=file]').forEach((i) => i.classList.remove('hidden'))")
+    guest.d.find_element(By.NAME, "folder").send_keys(f"{WORK}/album"); guest.see("Everything was sent.")
+    b.wait("the folder", lambda: read(f"{WORK}/mnt-a/album/deep/a.txt") == b"in a folder"); ok("a folder keeps its structure")
+    # The command that the panel shows, exactly as it is.
+    os.rename(f"{WORK}/album", f"{WORK}/second")
+    said = subprocess.run(command.replace("FOLDER", "second"), shell=True, cwd=WORK, capture_output=True, text=True).stdout
+    check("Received 1 file (" in said, "the shown command works")
+    b.wait("the second folder", lambda: read(f"{WORK}/mnt-a/second/deep/a.txt") == b"in a folder")
+    b.row("until"); b.click("Delete"); b.click("Delete"); b.see("Link deleted"); guest.d.refresh(); guest.see("was deleted"); ok("a deleted link stops working")
+
     step("Proxmox")
     port = str(int(URL.rsplit(":", 1)[1].strip("/")) + 7)
     b.page("Proxmox", "proxmox"); b.see("The service for Proxmox is off"); b.see("There is no Proxmox backup yet")
@@ -236,7 +271,7 @@ try:
     step("roles")
     bob = Browser(dark=True); others.append(bob)
     bob.login("bob", bob_pw); bob.see("Devices online")
-    check(bob.menu() == ["dashboard", "disks", "trash", "proxmox", "devices", "account"], "a user sees only their pages")
+    check(bob.menu() == ["dashboard", "disks", "uploads", "trash", "proxmox", "devices", "account"], "a user sees only their pages")
     away = Browser(url="https://disk.example.com"); others.append(away)
     away.login("bob", bob_pw); away.see("Devices online"); away.page("Proxmox", "proxmox")
     away.see("systemctl enable --now dyskova-proxmox@disk.example.com"); away.shot("proxmox-tunnel")
@@ -276,7 +311,7 @@ try:
     for _ in range(5):
         b.login("ann", "wrong password"); b.see("is wrong"); b.d.refresh()
     b.login("ann", admin_pw); b.see("Too many failed attempts"); ok("guessing is stopped, even with the right password")
-    problems = b.problems() + bob.problems()
+    problems = b.problems() + bob.problems() + guest.problems()
     check(not problems, f"no script errors or policy violations {problems}")
 except AssertionError as e:
     print("  FAILED:", e); b.shot("failure"); sys.exit(1)

@@ -17,6 +17,7 @@ mod storage;
 #[cfg(test)]
 mod tests;
 mod transfer;
+mod uploads;
 mod vault;
 mod web;
 
@@ -88,6 +89,22 @@ enum Command {
     SetupCode,
     /// Print a one-time code that pairs a device with a user
     Pair { user: String },
+    /// Create a link through which a computer without Dyskova can send files to a disk
+    UploadLink {
+        disk: String,
+        /// Folder on the disk; it is created when something arrives
+        #[arg(long, default_value = "Received")]
+        folder: String,
+        /// How long the link works
+        #[arg(long, default_value_t = 24)]
+        hours: u32,
+        /// Do not close the link after the first transfer
+        #[arg(long)]
+        many: bool,
+        /// Address of this server for the sender
+        #[arg(long, default_value = "https://SERVER:8443")]
+        address: String,
+    },
     /// Show or change settings
     Settings {
         /// Changes as key=value; the value is JSON, for example trash_days=14
@@ -506,6 +523,28 @@ async fn execute(cli: Cli, config: Config) -> Result<()> {
                 auth::new_pairing_code(c, user, &app.fingerprint())
             })?;
             println!("{code}");
+            Ok(())
+        }
+        Command::UploadLink { disk, folder, hours, many, address } => {
+            let secret = app.db.tx(|c| {
+                let disk = meta::disk_by_name(c, &disk)?;
+                let owner =
+                    c.query_row("SELECT owner FROM disks WHERE id = ?1", [disk.0], |r| {
+                        r.get(0).map(dyskova_common::ids::Id)
+                    })?;
+                uploads::create(c, owner, disk, "", &folder, i64::from(hours) * 3600, !many)
+            })?;
+            let link = format!("{}/up/{secret}/", address.trim_end_matches('/'));
+            // A proxy, on the usual port, has a certificate of its own.
+            let own = address.trim_end_matches('/').rsplit(':').next().is_some_and(|port| {
+                !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) && port != "443"
+            });
+            let trust = web::upload::key_pin(&app)?.filter(|_| own);
+            let trust = trust.map_or_else(String::new, |p| format!("-k --pinnedpubkey \"{p}\" "));
+            println!("{link}\n");
+            println!("Open it in a browser, or send a file or a folder with a command:\n");
+            println!("  curl {trust}-T FILE \"{link}\"");
+            println!("  tar cf - FOLDER | curl {trust}-T - \"{link}\"");
             Ok(())
         }
         Command::Settings { changes } => {

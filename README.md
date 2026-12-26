@@ -17,6 +17,8 @@ programs ─ FUSE / Explorer folder ─ client ══ QUIC or TCP, TLS 1.3 ═�
   also an icon in the taskbar.
 - **Storage:** local folders, S3, WebDAV, FTP with TLS, Google Drive.
 - **Proxmox:** the server can act as a Proxmox Backup Server.
+- **Upload links:** a computer without Dyskova sends files with a browser, `curl` or `tar`; see
+  [Send files without installing anything](#send-files-without-installing-anything).
 - **No public address needed:** everything also works through a
   [Cloudflare Tunnel](#without-a-public-address-cloudflare-tunnel).
 
@@ -47,7 +49,7 @@ sudo -u dyskova dyskova-server setup-code
 Or with Docker and the image from the releases:
 
 ```sh
-docker load -i dyskova-server_0.6.0_amd64.docker.tar
+docker load -i dyskova-server_0.7.0_amd64.docker.tar
 docker compose -f packaging/compose.yaml up -d
 docker exec dyskova-server dyskova-server setup-code
 ```
@@ -132,7 +134,7 @@ sudo systemctl enable --now "dyskova-client@$USER"
 Windows 10 (version 1809 or newer) or 11, with the folder on an NTFS drive. Nothing else is
 needed.
 
-1. Install `dyskova-client_0.6.0_x64.msi`. The installer is not signed, so Windows shows a
+1. Install `dyskova-client_0.7.0_x64.msi`. The installer is not signed, so Windows shows a
    warning, and it asks for an administrator. Using Dyskova later does not.
 2. Dyskova asks for the address of your server and a pairing code; see below for the code.
 3. Choose a disk and how much space it may use on this computer.
@@ -187,6 +189,47 @@ If two devices change the same file, both versions are kept. The second one is n
 
 If the cache is full of changes that are not uploaded yet, writing gets slower and finally
 fails with "no space left on device". Changes that wait for their upload are never removed.
+
+## Send files without installing anything
+
+An upload link takes files from a computer that has no Dyskova: a server that you clean out, a
+phone, or somebody else's PC. On the page *Upload links* choose *Create link*, a disk, a folder and
+how long the link works. The panel then shows the link and ready commands. On the server itself:
+
+```sh
+dyskova-server upload-link DISK --folder Received --hours 24 --address https://ADDRESS:8443
+```
+
+**In a browser** open the link, then drop files or folders on the page. Files are sent in pieces
+and continue after an interruption, also when the page is opened again and the same file is chosen.
+
+**With a command.** `curl` and `tar` are part of nearly every Linux, of macOS and of Windows 11:
+
+```sh
+curl -k --pinnedpubkey "sha256//..." -T backup.sql "https://ADDRESS:8443/up/SECRET/"
+tar cf - photos | curl -k --pinnedpubkey "sha256//..." -T - "https://ADDRESS:8443/up/SECRET/"
+```
+
+The second one sends a whole folder; the server unpacks it. The panel fills in the value of
+`--pinnedpubkey`, so that `curl` accepts this server and no other, although its certificate is not
+signed by anybody. It is not needed behind a Cloudflare Tunnel or with your own certificate.
+
+- The link is the key: whoever has it can add files to that folder, but cannot list, read, change or
+  delete anything. Normally it closes after the first transfer. Otherwise it works until it expires
+  or is deleted, or until the person who made it loses access to the disk.
+- Nothing is overwritten. If a different file with the same name exists, the new one is called
+  `name (conflict upload DATE)`. An equal file is not stored again, so after an interrupted `tar`
+  just run the command again.
+- Symbolic links and special files in an archive are left out, and the answer names them. The archive
+  must not be compressed.
+- A single file sent with `curl` starts from the beginning after an interruption.
+- **Through a Cloudflare Tunnel** one command can send at most 100 MB on most plans of Cloudflare. The
+  page in the browser has no such limit. Unlike the connection of a device, these transfers have no
+  second encryption, so Cloudflare could read them. If Cloudflare Access protects the hostname,
+  exclude the paths `/up/`, `/api/up/`, `/send.js`, `/style.css` and `/logo.svg`.
+- The `tar` of Windows stops with `tar: (null)` at sparse files, such as some disk images. Then use
+  `tar --no-read-sparse -cf ...`, or the browser.
+- The server speaks only TLS 1.3, which the `curl` of Windows 10 does not know. Use the browser there.
 
 ## Backups of Proxmox
 
@@ -384,7 +427,7 @@ scripts/package-msi.sh target/release/dyskova.exe    # on Linux or WSL
 `scripts/package.sh` needs Docker with buildx, and builds for x86_64 and ARM64.
 
 GitHub does the same for every push (`.github/workflows/build.yml`): the packages are attached to
-the run. A tag such as `v0.6.0` publishes them as a release and in the APT repository, which
+the run. A tag such as `v0.7.0` publishes them as a release and in the APT repository, which
 `.github/workflows/apt.yml` builds with `scripts/apt-repo.sh`. It needs the secret `APT_SIGNING_KEY`
 and GitHub Pages set to the branch `gh-pages`.
 

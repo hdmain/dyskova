@@ -464,6 +464,8 @@ fn prepare(path: &Path, vault: &Vault, config: &StorageConfig) -> Result<()> {
         let jump = now_secs().saturating_mul(1_000_000);
         c.execute("UPDATE disks SET seq = MAX(seq + 1, ?1)", [jump])?;
         c.execute("DELETE FROM pair_codes", [])?;
+        // A link that was used after the backup must not work again.
+        c.execute("DELETE FROM upload_links", [])?;
         // The provider may have a new address or new credentials.
         for (name, _) in storage::names(c)? {
             let old = storage::load(c, Some(vault), &name)?;

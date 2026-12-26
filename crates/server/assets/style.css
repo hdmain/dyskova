@@ -160,3 +160,15 @@ dialog .body { padding: 16px; display: grid; gap: 13px; }
 .facts { width: auto; }
 .facts th { padding-right: 24px; }
 .facts td { overflow-wrap: anywhere; white-space: normal; }
+
+/* upload links */
+.command { display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: start; }
+.command code { padding: 8px 10px; border: 1px solid var(--line); border-radius: 4px; background: var(--raised); white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; }
+.gate .panel.send { width: min(620px, 100%); overflow: visible; }
+.drop { display: grid; gap: 12px; padding: 26px 16px; border: 2px dashed var(--line); border-radius: 6px; text-align: center; }
+.drop.over { border-color: var(--accent); background: var(--accent-soft); }
+.drop .actions { justify-content: center; flex-wrap: wrap; }
+.files { display: grid; gap: 10px; max-height: 46vh; overflow: auto; margin: 0; padding: 0; list-style: none; }
+.files li > div:first-child { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; margin-bottom: 4px; }
+.files .path { overflow-wrap: anywhere; }
+.files:empty, .send [role=status]:empty { display: none; }
