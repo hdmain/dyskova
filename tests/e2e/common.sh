@@ -36,7 +36,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-step() { echo "== $*"; }
+step() { echo "== $* [${SECONDS} s]"; }
 ok() { echo "  ok: $*"; }
 fail() { echo "  FAILED: $*"; exit 1; }
 eq() { [ "$1" = "$2" ] || fail "$3 (got '$1', expected '$2')"; ok "$3"; }

@@ -313,7 +313,7 @@ async fn push_batch(engine: &Arc<Engine>, captured: &mut Option<Captured>) -> Re
                 let changed = engine
                     .store
                     .lock()
-                    .tx(|i| finish_op(i, op, wire, result, engine.remote.device_name()))
+                    .tx(|i| finish_op(i, op, wire, result, &engine.remote.device_name()))
                     .context("cannot record a finished operation")?;
                 if op.kind == OpKind::Content {
                     *captured = None;
@@ -585,7 +585,7 @@ async fn pull(engine: &Arc<Engine>) -> Result<()> {
     let mut unknown = Vec::new();
     engine.store.lock().tx(|i| {
         for info in &nodes {
-            if !apply_node(i, info, engine.remote.device_name(), &mut changed)? {
+            if !apply_node(i, info, &engine.remote.device_name(), &mut changed)? {
                 unknown.push(info.id);
             }
         }
@@ -596,7 +596,7 @@ async fn pull(engine: &Arc<Engine>) -> Result<()> {
     for id in unknown {
         if let Some(info) = engine.remote.node(engine.disk, epoch, id).await? {
             engine.store.lock().tx(|i| {
-                apply_node(i, &info, engine.remote.device_name(), &mut changed)?;
+                apply_node(i, &info, &engine.remote.device_name(), &mut changed)?;
                 Ok(i.recount()?)
             })?;
         }
@@ -703,7 +703,7 @@ async fn resync(engine: &Arc<Engine>, epoch: Id) -> Result<()> {
             }
         }
         for info in server.values() {
-            apply_node(i, info, engine.remote.device_name(), &mut changed)?;
+            apply_node(i, info, &engine.remote.device_name(), &mut changed)?;
         }
         i.set_state_u64("cursor", since)?;
         i.set_state("epoch", &epoch.0)?;

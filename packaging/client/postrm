@@ -1,7 +1,8 @@
 #!/bin/sh
 set -e
 if [ "$1" = purge ]; then
-    rm -f /etc/systemd/system/multi-user.target.wants/dyskova-client@*.service
+    rm -f /etc/systemd/system/multi-user.target.wants/dyskova-client@*.service \
+        /etc/systemd/system/multi-user.target.wants/dyskova-proxmox@*.service
 fi
 if [ -d /run/systemd/system ]; then
     systemctl --system daemon-reload >/dev/null || true

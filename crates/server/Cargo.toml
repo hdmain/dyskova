@@ -27,7 +27,7 @@ futures.workspace = true
 hex.workspace = true
 hkdf = "0.13"
 hyper = { version = "1", features = ["http1", "http2", "server"] }
-hyper-util = { version = "0.1", features = ["tokio"] }
+hyper-util = { version = "0.1", features = ["service", "tokio"] }
 form_urlencoded = "1"
 opendal = { version = "0.60", features = ["services-gdrive", "services-s3", "services-webdav"] }
 parking_lot.workspace = true
@@ -38,7 +38,7 @@ quinn.workspace = true
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 rusqlite.workspace = true
 rustls.workspace = true
-rustls-platform-verifier = "0.7"
+rustls-platform-verifier.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

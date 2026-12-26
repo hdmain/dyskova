@@ -74,8 +74,11 @@ impl Daemon {
     fn reload(&self) -> Result<()> {
         let config = Config::load(&self.dir)?;
         let old = std::mem::replace(&mut *self.loaded.lock(), config.clone());
-        let restart =
-            old.server != config.server || old.write_stall_secs != config.write_stall_secs;
+        let other_server = match (&old.server, &config.server) {
+            (Some(a), Some(b)) => !a.same_device(b),
+            (a, b) => a.is_some() != b.is_some(),
+        };
+        let restart = other_server || old.write_stall_secs != config.write_stall_secs;
 
         let gone: Vec<Disk> = {
             let mut disks = self.disks.lock();
@@ -106,10 +109,14 @@ impl Daemon {
                 slot.take();
             }
             slot.get_or_insert_with(|| {
-                Arc::new(Remote::new(server, config.upload_limit, config.download_limit))
+                Arc::new(Remote::new(server.clone(), config.upload_limit, config.download_limit))
             })
             .clone()
         };
+        if !restart && old.server.as_ref() != Some(&server) {
+            // Another way to the same server does not need a remount.
+            remote.move_to(server);
+        }
         remote.upload.set_rate(config.upload_limit);
         remote.download.set_rate(config.download_limit);
 

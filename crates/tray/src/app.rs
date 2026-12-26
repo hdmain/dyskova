@@ -425,7 +425,7 @@ fn pair(client: &Client, server: &str, code: &str) -> Result<(), String> {
     let quic = client.run(&["pair", server], code);
     match quic {
         // Some networks block UDP. The code is still valid when no server answered.
-        Err(e) if e.contains("cannot connect") => {
+        Err(e) if e.contains("cannot connect") && !server.contains("://") => {
             let tcp = client.run(&["pair", server, "--transport", "tcp"], code);
             tcp.map(drop).map_err(|_| e)
         }

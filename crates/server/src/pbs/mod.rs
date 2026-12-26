@@ -18,16 +18,20 @@ use crate::storage::outage::Paused;
 use crate::web;
 use crate::web::limit::LoginLimiter;
 use anyhow::{Context, Result, bail};
+use axum::extract::ConnectInfo;
 use bytes::Bytes;
 use db::{Chunk, Group, Snapshot};
 use dyskova_common::ids::{ChunkHash, Id};
 use dyskova_common::now_secs;
 use format::{Digest, Index};
+use hyper_util::rt::TokioIo;
+use hyper_util::service::TowerToHyperService;
 use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
+use tokio::io::DuplexStream;
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
@@ -53,6 +57,8 @@ struct Busy {
 /// What the service does at the moment.
 #[derive(Default)]
 pub struct State {
+    /// Ends when the service is turned off or changes; for connections through the web port.
+    round: Mutex<CancellationToken>,
     busy: Mutex<Busy>,
     limiter: LoginLimiter,
     /// Something was deleted, so chunks may be unused now.
@@ -391,6 +397,7 @@ pub async fn run(app: Arc<App>, stop: CancellationToken) {
         let current = settings.borrow_and_update().clone();
         let addr = SocketAddr::new(app.config.web_listen.ip(), current.pbs_port);
         let round = stop.child_token();
+        *app.pbs.round.lock() = round.clone();
         let service = async {
             if !current.pbs {
                 *app.pbs.problem.lock() = None;
@@ -454,4 +461,20 @@ async fn listen(app: &Arc<App>, addr: SocketAddr, stop: &CancellationToken) -> R
         handle.graceful_shutdown(Some(Duration::from_secs(1)));
     });
     server.await.context("the Proxmox service stopped")
+}
+
+/// Serves a connection that arrived through the port of the web panel. Inside is the same
+/// TLS as on the port of the service.
+pub async fn serve_tunnel(app: &Arc<App>, io: DuplexStream, peer: SocketAddr) -> Result<()> {
+    let tls = Arc::new(web::tls_config(app, &[b"http/1.1"])?.0);
+    let accept = tokio_rustls::TlsAcceptor::from(tls).accept(io);
+    let stream = tokio::time::timeout(Duration::from_secs(15), accept).await??;
+    // Backups go on after the switch to HTTP/2, when this call has already returned.
+    let stop = app.pbs.round.lock().child_token();
+    let router = api::router(app.clone(), stop).layer(axum::Extension(ConnectInfo(peer)));
+    hyper::server::conn::http1::Builder::new()
+        .serve_connection(TokioIo::new(stream), TowerToHyperService::new(router))
+        .with_upgrades()
+        .await
+        .context("the connection of Proxmox failed")
 }

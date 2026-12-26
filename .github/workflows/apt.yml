@@ -1,0 +1,50 @@
+# Publishes the Debian packages of the latest releases as an APT repository on GitHub Pages.
+# Runs after every release and can be started by hand. It needs the secret APT_SIGNING_KEY
+# (a private GPG key without a password, see scripts/apt-repo.sh) and Pages set to the
+# branch gh-pages.
+name: APT repository
+
+on:
+  workflow_call:
+    secrets:
+      APT_SIGNING_KEY:
+        required: true
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: apt-repository
+
+jobs:
+  publish:
+    name: Publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Get the packages of the last three releases
+        run: |
+          mkdir packages
+          for tag in $(gh release list --exclude-drafts --exclude-pre-releases --limit 3 --json tagName --jq '.[].tagName'); do
+            gh release download "$tag" --pattern '*.deb' --dir packages
+          done
+          ls -l packages
+      - name: Build and sign the repository
+        env:
+          APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
+        run: |
+          APT_URL="https://${GITHUB_REPOSITORY%%/*}.github.io/${GITHUB_REPOSITORY#*/}" \
+            scripts/apt-repo.sh packages site
+      - name: Publish it as the only commit of gh-pages, so that old packages take no space
+        run: |
+          cd site
+          git init -q -b gh-pages
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "APT repository of $GITHUB_SHA"
+          git push -f "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY.git" gh-pages

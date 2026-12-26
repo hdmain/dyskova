@@ -9,8 +9,9 @@ use dyskova_common::proto::{
     ClientStats, DiskInfo, ErrorCode, NodeInfo, NumberedOp, OpResult, Request, Response, TrashEntry,
 };
 use dyskova_common::ratelimit::Limiter;
-use dyskova_common::tls::{self, CipherSuite};
-use dyskova_common::transport::{BiStream, Connector, TransportKind, connector};
+use dyskova_common::tls::{self, CipherSuite, PinVerifier};
+use dyskova_common::transport::{BiStream, Connector, TransportKind, WebConnector, connector};
+use dyskova_common::tunnel::{self, AccessToken, Target};
 use dyskova_common::{CHUNK_SIZE, DATA_PIECE, PROTO_VERSION};
 use parking_lot::Mutex;
 use std::net::SocketAddr;
@@ -33,7 +34,7 @@ pub struct ServerError {
 }
 
 pub struct Remote {
-    config: ServerConfig,
+    config: Mutex<ServerConfig>,
     connector: Mutex<Option<Arc<dyn Connector>>>,
     idle: Mutex<Vec<(BiStream, Instant)>>,
     failed: Mutex<Option<(Instant, String)>>,
@@ -48,6 +49,23 @@ async fn resolve(address: &str) -> Result<SocketAddr> {
         .with_context(|| format!("cannot resolve {address:?}; use HOST:PORT"))?
         .next();
     found.with_context(|| format!("{address:?} has no address"))
+}
+
+/// Prepares connections to the server whose fingerprint starts with `pin`.
+async fn connect_to(
+    address: &str,
+    transport: TransportKind,
+    access: Option<&AccessToken>,
+    pin: &[u8],
+    suites: &[CipherSuite],
+) -> Result<(Arc<dyn Connector>, Arc<PinVerifier>)> {
+    let (tls, verifier) = tls::client_config(pin, suites, transport)?;
+    let connector = if transport == TransportKind::Web {
+        Arc::new(WebConnector::new(Target::new(address, access.cloned())?, pin, tls))
+    } else {
+        connector(transport, resolve(address).await?, tls)?
+    };
+    Ok((connector, verifier))
 }
 
 fn unwrap(response: Response) -> Result<Response> {
@@ -65,10 +83,12 @@ pub async fn pair(
     device_name: &str,
     transport: TransportKind,
     suites: &[CipherSuite],
+    access: Option<&AccessToken>,
 ) -> Result<ServerConfig> {
     let code = PairingCode::decode(code).map_err(|e| anyhow!("invalid pairing code: {e}"))?;
-    let (tls, verifier) = tls::client_config(&code.pin, suites, transport)?;
-    let mut stream = connector(transport, resolve(address).await?, tls)?
+    let transport = if tunnel::is_web(address) { TransportKind::Web } else { transport };
+    let (connector, verifier) = connect_to(address, transport, access, &code.pin, suites).await?;
+    let mut stream = connector
         .open()
         .await
         .context("cannot connect, or this is not the server that created the code")?;
@@ -88,6 +108,7 @@ pub async fn pair(
             device_name: device_name.to_owned(),
             transport,
             cipher_suites: suites.to_vec(),
+            access: access.cloned(),
         }),
         other => bail!("unexpected answer: {other:?}"),
     }
@@ -96,7 +117,7 @@ pub async fn pair(
 impl Remote {
     pub fn new(config: ServerConfig, upload_limit: u64, download_limit: u64) -> Self {
         Self {
-            config,
+            config: Mutex::new(config),
             connector: Mutex::default(),
             idle: Mutex::default(),
             failed: Mutex::default(),
@@ -106,8 +127,16 @@ impl Remote {
         }
     }
 
-    pub fn device_name(&self) -> &str {
-        &self.config.device_name
+    pub fn device_name(&self) -> String {
+        self.config.lock().device_name.clone()
+    }
+
+    /// Uses another way to the same server from now on.
+    pub fn move_to(&self, config: ServerConfig) {
+        *self.config.lock() = config;
+        self.connector.lock().take();
+        self.idle.lock().clear();
+        self.failed.lock().take();
     }
 
     /// `None` while connected, otherwise the reason of the last failure.
@@ -121,23 +150,26 @@ impl Remote {
     }
 
     async fn connect(&self) -> Result<BiStream> {
+        let config = self.config.lock().clone();
         let known = self.connector.lock().clone();
         let connector = match known {
             Some(c) => c,
             None => {
-                let c = &self.config;
-                let (tls, _) = tls::client_config(&c.fingerprint, &c.cipher_suites, c.transport)?;
-                let addr = resolve(&self.config.address).await?;
-                let new = connector(self.config.transport, addr, tls)?;
-                self.connector.lock().get_or_insert(new).clone()
+                let c = &config;
+                let access = c.access.as_ref();
+                let (pin, suites) = (&c.fingerprint, &c.cipher_suites);
+                let (new, _) = connect_to(&c.address, c.transport, access, pin, suites).await?;
+                let mut slot = self.connector.lock();
+                // The address may have changed in the meantime.
+                if *self.config.lock() != config {
+                    bail!("the address of the server changed");
+                }
+                slot.get_or_insert(new).clone()
             }
         };
         let mut stream = connector.open().await?;
-        let hello = Request::Hello {
-            version: PROTO_VERSION,
-            device: self.config.device,
-            token: self.config.token,
-        };
+        let hello =
+            Request::Hello { version: PROTO_VERSION, device: config.device, token: config.token };
         write_msg(&mut stream, &hello).await?;
         let answer = tokio::time::timeout(Duration::from_secs(10), read_msg(&mut stream)).await??;
         match unwrap(answer)? {

@@ -126,3 +126,12 @@ jobs:
           merge-multiple: true
       - run: cd dist && sha256sum dyskova* >SHA256SUMS && cat SHA256SUMS
       - run: gh release create "$TAG" --verify-tag --title "Dyskova ${TAG#v}" --generate-notes dist/*
+
+  apt:
+    name: APT repository
+    needs: release
+    permissions:
+      contents: write
+    uses: ./.github/workflows/apt.yml
+    secrets:
+      APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}

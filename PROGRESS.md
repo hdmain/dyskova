@@ -23,6 +23,34 @@ Work happens in five stages, one commit each. To resume, read this file, then
 - During development: a separate WSL distro named `dyskova-test` (Debian 13, systemd,
   FUSE) on the development PC. The results of the stages below come from there.
 
+## Version 0.6.0: Cloudflare Tunnel and an APT repository
+
+Devices and Proxmox can reach the server through its web port, so also through a Cloudflare Tunnel
+or another HTTPS proxy. A WebSocket carries the usual connection with its own TLS. Proxmox uses a
+helper from the client package (`dyskova proxmox`, `dyskova-proxmox@HOST.service`). Devices can
+change to another address of their server with `dyskova set server`.
+
+- `tests/e2e/10_tunnel.sh` has nginx in the place of Cloudflare: 19 checks, among them a proxy that
+  goes away during an upload, a sign-in page in front, and a machine that is backed up and restored.
+- **A real Cloudflare Tunnel** (without an account) between the test server and a client in another
+  place: 30 MB sent and read back, a machine backed up and restored with the programs of Proxmox,
+  and a connection that was quiet for two minutes.
+- `tests/packages/apt.sh` runs on Debian 13 and Ubuntu 22.04: a repository made by
+  `scripts/apt-repo.sh`, installation over a server that was copied by hand, `apt update` and
+  `apt upgrade` to a new version, and refusal of another key and of changed lists.
+
+Not tested:
+
+- A tunnel with a Cloudflare account and its own host name, and a real Cloudflare Access policy
+  (nginx played its part).
+- The folder in Explorer through a tunnel. The Windows client was only paired through a real one and
+  listed the disks.
+- The ARM64 packages from the repository.
+
+Found on the way: a disk could not be unmounted when a container held a copy of the mount, a server
+package did not restart a server that was copied by hand, and a command that ran at
+the very moment of the first start could leave a server with a certificate that did not fit its key.
+
 ## Version 0.5.0: backups of Proxmox
 
 The server can behave like a Proxmox Backup Server on a port of its own (`pbs`, `pbs_port`, off by

@@ -15,8 +15,8 @@ if [ "$1" = configure ]; then
     fi
     if [ -d /run/systemd/system ]; then
         systemctl --system daemon-reload >/dev/null || true
-        if [ -n "$2" ]; then action=restart; else action=start; fi
-        deb-systemd-invoke "$action" "$unit" >/dev/null ||
+        # Also on the first installation: a server that was copied here by hand may be running.
+        deb-systemd-invoke restart "$unit" >/dev/null ||
             echo "Dyskova did not start. See: journalctl -u dyskova-server" >&2
     fi
     if [ -z "$2" ]; then

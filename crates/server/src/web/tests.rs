@@ -1,7 +1,7 @@
 //! Access control of the panel, tested through its HTTP interface.
 
 use super::*;
-use crate::config::Config;
+use crate::config::{Config, Settings};
 use axum::body::Body;
 use axum::extract::ConnectInfo;
 use serde_json::{Value, json};
@@ -33,7 +33,7 @@ impl Panel {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let config = Config { data_dir: dir.path().to_owned(), ..Default::default() };
-        let web = Web::new(App::open(config).unwrap());
+        let web = Web::new(App::open(config).unwrap(), CancellationToken::new());
         Self { router: router(web.clone(), false), web, _dir: dir }
     }
 
@@ -219,6 +219,74 @@ async fn proxmox_tokens_and_backups_belong_to_people() {
     assert_eq!(panel.call(&ann, "DELETE", &path, json!({})).await.status, StatusCode::OK);
     let token = panel.call(&ann, "DELETE", "/proxmox/tokens/mine", json!({})).await;
     assert_eq!(token.status, StatusCode::OK);
+}
+
+#[test]
+fn several_programs_may_create_the_data_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = || {
+        let config = Config { data_dir: dir.path().to_owned(), ..Default::default() };
+        let app = App::open(config).unwrap();
+        // Fails if the key does not fit the certificate.
+        crate::web::tls_config(&app, &[]).unwrap();
+        app.fingerprint()
+    };
+    let found: Vec<_> = std::thread::scope(|s| {
+        let threads: Vec<_> = (0..8).map(|_| s.spawn(open)).collect();
+        threads.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    assert!(found.iter().all(|f| *f == found[0]));
+}
+
+#[tokio::test]
+async fn a_proxy_on_this_computer_reports_the_visitor() {
+    let panel = Panel::with_users();
+    let attempt = async |peer: &str, visitor: &str| {
+        let mut request = Request::builder()
+            .method("POST")
+            .uri("/api/login")
+            .header("content-type", "application/json")
+            .header("cf-connecting-ip", visitor)
+            .body(Body::from(json!({ "name": "ann", "password": "wrong" }).to_string()))
+            .unwrap();
+        request.extensions_mut().insert(ConnectInfo::<SocketAddr>(peer.parse().unwrap()));
+        panel.router.clone().oneshot(request).await.unwrap().status()
+    };
+    let (wrong, blocked) = (StatusCode::UNAUTHORIZED, StatusCode::TOO_MANY_REQUESTS);
+    for _ in 0..5 {
+        assert_eq!(attempt("127.0.0.1:5", "198.51.100.1").await, wrong);
+    }
+    assert_eq!(attempt("[::ffff:127.0.0.1]:6", "198.51.100.1").await, blocked);
+    assert_eq!(attempt("127.0.0.1:5", "2001:db8::1").await, wrong, "another visitor");
+    // Nobody else may choose the address that counts.
+    for i in 0..5 {
+        assert_eq!(attempt("192.0.2.9:5", &format!("198.51.100.{}", 50 + i)).await, wrong);
+    }
+    assert_eq!(attempt("192.0.2.9:5", "198.51.100.99").await, blocked);
+}
+
+#[tokio::test]
+async fn the_web_port_opens_only_offered_services() {
+    let panel = Panel::with_users();
+    let get = async |service: &str| {
+        let mut request =
+            Request::builder().uri(format!("/tunnel/{service}")).body(Body::empty()).unwrap();
+        request.extensions_mut().insert(ConnectInfo::<SocketAddr>("192.0.2.7:1".parse().unwrap()));
+        panel.router.clone().oneshot(request).await.unwrap().status()
+    };
+    // Without a WebSocket the request is wrong, but the service exists.
+    assert_eq!(get("transfer").await, StatusCode::BAD_REQUEST);
+    assert_eq!(get("proxmox").await, StatusCode::NOT_FOUND, "off by default");
+    assert_eq!(get("other").await, StatusCode::NOT_FOUND);
+    let set = |web, pbs| {
+        let settings = Settings { web, pbs, ..Default::default() };
+        panel.web.app.save_settings(&settings).unwrap();
+    };
+    set(true, true);
+    assert_eq!(get("proxmox").await, StatusCode::BAD_REQUEST);
+    set(false, true);
+    assert_eq!(get("proxmox").await, StatusCode::NOT_FOUND);
+    assert_eq!(get("transfer").await, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]

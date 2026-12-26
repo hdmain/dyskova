@@ -562,6 +562,9 @@ async function backupsPage(main) {
     h('p', { className: 'mono' }, 'dyskova-server restore --storage storage.json'))));
 }
 
+/** Whether the panel was opened through a proxy such as a Cloudflare Tunnel, which passes nothing but HTTPS. */
+const viaProxy = () => location.port === '';
+
 async function proxmoxPage(main) {
   const note = h('div');
   const how = h('div', { className: 'body' });
@@ -571,8 +574,10 @@ async function proxmoxPage(main) {
     p = await api('GET', '/proxmox');
     note.replaceChildren(...(p.problem ? [h('div', { className: 'note error' }, icon('warn'), `Proxmox cannot connect: ${p.problem}`)] : []),
       ...(p.enabled ? [] : [h('div', { className: 'note' }, icon('warn'), isAdmin() ? 'The service for Proxmox is off. Turn it on in the settings.' : 'The service for Proxmox is off. Ask an administrator to turn it on.')]));
-    how.replaceChildren(h('p', {}, 'In Proxmox VE open Datacenter, Storage, Add, Proxmox Backup Server and enter:'), h('table', { className: 'facts' }, h('tbody', {},
-      line('Server', `${location.hostname}:${p.port}`), line('Username', p.tokens.length ? p.tokens.map((x) => x.login).join(' or ') : 'the name of a token, create one below'),
+    const relay = p.web && viaProxy();
+    how.replaceChildren(...(relay ? [h('p', {}, 'This address only passes HTTPS, so Proxmox needs a helper. Install the package dyskova-client on the Proxmox computer and run there as root:'),
+      h('p', { className: 'mono', id: 'relay' }, `systemctl enable --now dyskova-proxmox@${location.hostname}`)] : []), h('p', {}, 'In Proxmox VE open Datacenter, Storage, Add, Proxmox Backup Server and enter:'), h('table', { className: 'facts' }, h('tbody', {},
+      line('Server', relay ? '127.0.0.1:8007' : `${location.hostname}:${p.port}`), line('Username', p.tokens.length ? p.tokens.map((x) => x.login).join(' or ') : 'the name of a token, create one below'),
       line('Password', 'the secret of the token'), line('Datastore', p.datastores.map((d) => d.datastore).join(' or ') || 'create a virtual disk first'), line('Fingerprint', p.fingerprint, 'fingerprint'))));
     return p;
   };
@@ -636,7 +641,7 @@ async function devicesPage(main) {
         const show = async (user) => {
           const p = await api('POST', '/pairing', { user });
           dialog('Pair a device', [h('p', {}, 'Run this on the device, then enter the code:'),
-            h('p', { className: 'mono' }, `dyskova pair ${location.hostname}:${p.port}`),
+            h('p', { className: 'mono' }, `dyskova pair ${p.web && viaProxy() ? location.origin : `${location.hostname}:${p.port}`}`),
             h('div', { className: 'secret mono', id: 'pair-code' }, p.code),
             h('p', { className: 'muted' }, `The code works once and is valid for ${Math.round(p.valid_secs / 60)} minutes.`)]);
         };
@@ -720,6 +725,7 @@ async function settingsPage(main) {
     ['Transfer', [
       { name: 'quic', label: 'QUIC (UDP)', type: 'check', value: v.quic },
       { name: 'tcp', label: 'TCP with TLS 1.3', type: 'check', value: v.tcp },
+      { name: 'web', label: 'Through the web port (HTTPS)', type: 'check', value: v.web, hint: 'For servers without a public address, behind a Cloudflare Tunnel or another proxy.' },
       { name: 'cipher_suites', label: 'Cipher suites', type: 'checks', options: SUITES, value: v.cipher_suites },
       { name: 'preferred', label: 'Preferred cipher suite', type: 'select', options: SUITES, value: v.cipher_suites[0] },
       { name: 'upload_limit', label: 'Limit for uploads from devices', type: 'size', per: '/s', zero: true, value: v.upload_limit, hint: '0 means no limit.' },

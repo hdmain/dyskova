@@ -6,6 +6,7 @@ pub mod proxmox;
 pub mod setup;
 #[cfg(test)]
 mod tests;
+mod tunnel;
 
 use crate::app::App;
 use crate::auth::{self, Role};
@@ -50,6 +51,9 @@ pub struct Web {
     setup: tokio::sync::Mutex<Option<setup::Pending>>,
     /// Second factors that were generated but not confirmed yet.
     new_totp: Mutex<HashMap<Id, Vec<u8>>>,
+    /// Limits the connections of devices and Proxmox through this port.
+    tunnels: Arc<tokio::sync::Semaphore>,
+    stop: CancellationToken,
 }
 
 type Shared = Arc<Web>;
@@ -137,7 +141,7 @@ fn token_of(headers: &HeaderMap) -> Option<[u8; 32]> {
 }
 
 impl Web {
-    fn new(app: Arc<App>) -> Shared {
+    fn new(app: Arc<App>, stop: CancellationToken) -> Shared {
         Arc::new(Self {
             app,
             sessions: Mutex::default(),
@@ -145,6 +149,8 @@ impl Web {
             hashing: tokio::sync::Semaphore::new(2),
             setup: tokio::sync::Mutex::default(),
             new_totp: Mutex::default(),
+            tunnels: Arc::new(tokio::sync::Semaphore::new(1024)),
+            stop,
         })
     }
 
@@ -251,6 +257,7 @@ fn asset(kind: &'static str, body: &'static str) -> axum::routing::MethodRouter<
 }
 
 fn router(web: Shared, custom_cert: bool) -> Router {
+    let app = web.app.clone();
     let page = || asset("text/html; charset=utf-8", include_str!("../../assets/index.html"));
     Router::new()
         .route("/", page())
@@ -258,9 +265,11 @@ fn router(web: Shared, custom_cert: bool) -> Router {
         .route("/style.css", asset("text/css", include_str!("../../assets/style.css")))
         .route("/logo.svg", asset("image/svg+xml", include_str!("../../assets/logo.svg")))
         .nest("/api", api::routes().merge(setup::routes()).merge(proxmox::routes()))
+        .route("/tunnel/{service}", get(tunnel::open))
         .fallback(|| async { ApiError::not_found("this page") })
         .layer(axum::extract::DefaultBodyLimit::max(64 * 1024))
         .layer(axum::middleware::from_fn_with_state(custom_cert, add_headers))
+        .layer(axum::middleware::from_fn_with_state(app, tunnel::find_visitor))
         .with_state(web)
 }
 
@@ -303,7 +312,7 @@ pub fn tls_config(app: &App, protocols: &[&[u8]]) -> Result<(rustls::ServerConfi
 pub async fn run(app: Arc<App>, stop: CancellationToken) -> Result<()> {
     let addr = app.config.web_listen;
     let (tls, custom_cert) = tls_config(&app, &[b"h2", b"http/1.1"])?;
-    let web = Web::new(app);
+    let web = Web::new(app, stop.clone());
     setup::announce(&web.app)?;
     let handle = axum_server::Handle::new();
     let server = axum_server::bind_rustls(

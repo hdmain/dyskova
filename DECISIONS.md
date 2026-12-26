@@ -219,8 +219,28 @@
 - **Symbolic links** made on Linux are not shown, because Windows allows creating links only
   to administrators.
 
+## Through HTTPS proxies
+
+- **A WebSocket carries the usual connection.** Cloudflare Tunnel passes only HTTP and WebSocket for
+  a public hostname, not QUIC and not the protocol switch of Proxmox. `/tunnel/transfer` and
+  `/tunnel/proxmox` on the web port therefore carry the bytes of the normal connections.
+- **The connection inside keeps its own TLS 1.3 and the pinned certificate.** The proxy sees
+  neither data nor tokens. The certificate outside must be trusted by the system, or be the one
+  of the server itself.
+- **A ping every 25 seconds**, because Cloudflare ends quiet connections after about 100 seconds.
+- **`CF-Connecting-IP` counts only from `trusted_proxies`.** From others it could be used to get
+  around the limits for wrong sign-ins.
+- **Proxmox gets a helper on its own host.** Its programs only speak to a host and a port, and check
+  the fingerprint of the server through the helper.
+- **Another address of the same server does not need a remount**, so open files stay open.
+
 ## Packages
 
+- **The APT repository is signed** with a key made only for it and read from a secret of GitHub.
+  Only the last three releases are kept, and the branch `gh-pages` always has one commit, so that it
+  does not grow.
+- **The mount is ended by force after 3 seconds** if something else holds it. A container that got a
+  folder above the mount keeps a copy of it, and `umount` then never finished.
 - **Programs are built on Ubuntu 22.04** (glibc 2.35), so they run there, on Debian 12 and
   on anything newer.
 - **ARM64 is cross-compiled.** The final Docker stage runs no commands, so no emulation is

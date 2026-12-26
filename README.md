@@ -17,24 +17,37 @@ programs ─ FUSE / Explorer folder ─ client ══ QUIC or TCP, TLS 1.3 ═�
   also an icon in the taskbar.
 - **Storage:** local folders, S3, WebDAV, FTP with TLS, Google Drive.
 - **Proxmox:** the server can act as a Proxmox Backup Server.
+- **No public address needed:** everything also works through a
+  [Cloudflare Tunnel](#without-a-public-address-cloudflare-tunnel).
 
 [PROGRESS.md](PROGRESS.md) lists what was tested and what was not.
 [DECISIONS.md](DECISIONS.md) explains why things work the way they do.
 
-## Install the server
+## Add the APT repository
 
-Debian 12 or newer, or Ubuntu 22.04 or newer. Build the packages first
-([below](#build)), then:
+For the server and for Linux clients: Debian 12 or newer, or Ubuntu 22.04 or newer.
 
 ```sh
-sudo apt install ./dyskova-server_0.5.0_amd64.deb     # or _arm64.deb
+curl -fsSL https://hdmain.github.io/dyskova/dyskova.gpg | sudo tee /usr/share/keyrings/dyskova.gpg >/dev/null
+echo "deb [signed-by=/usr/share/keyrings/dyskova.gpg] https://hdmain.github.io/dyskova stable main" | sudo tee /etc/apt/sources.list.d/dyskova.list
+sudo apt update
+```
+
+New versions then arrive with `sudo apt update && sudo apt upgrade`. The packages are also
+attached to the [releases](https://github.com/hdmain/dyskova/releases) and can be installed with
+`sudo apt install ./FILE.deb`.
+
+## Install the server
+
+```sh
+sudo apt install dyskova-server
 sudo -u dyskova dyskova-server setup-code
 ```
 
-Or with Docker:
+Or with Docker and the image from the releases:
 
 ```sh
-docker load -i dyskova-server_0.5.0_amd64.docker.tar
+docker load -i dyskova-server_0.6.0_amd64.docker.tar
 docker compose -f packaging/compose.yaml up -d
 docker exec dyskova-server dyskova-server setup-code
 ```
@@ -52,7 +65,8 @@ Next, add a storage, a *crypt* storage on top of it, and a virtual disk on the c
 storage. Disks whose data would reach a provider without encryption are refused.
 
 Open these ports in the firewall: 7443 UDP and TCP for clients, 8443 TCP for the panel, and
-8007 TCP if [Proxmox](#backups-of-proxmox) stores its backups here.
+8007 TCP if [Proxmox](#backups-of-proxmox) stores its backups here. Without a public address you
+need none of them; see [Cloudflare Tunnel](#without-a-public-address-cloudflare-tunnel).
 
 ### Storage folders on the server
 
@@ -108,7 +122,7 @@ app in the console. Google Drive was not tested with a real account.
 ### Linux
 
 ```sh
-sudo apt install ./dyskova-client_0.5.0_amd64.deb
+sudo apt install dyskova-client                      # from the APT repository, see above
 sudo install -d -o "$USER" /mnt/dyskova
 sudo systemctl enable --now "dyskova-client@$USER"
 ```
@@ -118,7 +132,7 @@ sudo systemctl enable --now "dyskova-client@$USER"
 Windows 10 (version 1809 or newer) or 11, with the folder on an NTFS drive. Nothing else is
 needed.
 
-1. Install `dyskova-client_0.5.0_x64.msi`. The installer is not signed, so Windows shows a
+1. Install `dyskova-client_0.6.0_x64.msi`. The installer is not signed, so Windows shows a
    warning, and it asks for an administrator. Using Dyskova later does not.
 2. Dyskova asks for the address of your server and a pairing code; see below for the code.
 3. Choose a disk and how much space it may use on this computer.
@@ -166,6 +180,7 @@ dyskova status
 | `dyskova flush` | Wait until everything is uploaded |
 | `dyskova set upload-limit 5M` | Limit the bandwidth, `0` for no limit |
 | `dyskova set transport tcp` | Use TCP instead of QUIC |
+| `dyskova set server ADDRESS` | Reach the same server at another address, without pairing again |
 
 If two devices change the same file, both versions are kept. The second one is named like
 `report (conflict laptop 2026-01-31 10-15-00).txt`.
@@ -204,6 +219,51 @@ pvesm add pbs dyskova --server SERVER --port 8007 --datastore DISK --username 'N
 - A backup needs room in the upload cache, or it runs at the speed of the provider. A provider
   that does not answer holds a backup up for 10 minutes, then the backup fails.
 
+## Without a public address: Cloudflare Tunnel
+
+Devices and Proxmox can also reach the server through its web port (8443), as an HTTPS address.
+So a server behind a home router works with a Cloudflare Tunnel (Zero Trust), or any other HTTPS
+proxy that passes WebSocket. No port has to be opened.
+
+1. In Cloudflare open *Zero Trust → Networks → Tunnels*, create a tunnel and run the command it
+   shows on the server.
+2. Add a *public hostname*, for example `disk.example.com`, with the service `HTTPS` and
+   `localhost:8443`. Under *Additional application settings → TLS* turn on **No TLS Verify**,
+   because the server made its certificate itself.
+3. Open `https://disk.example.com` for the panel, and use the same address for devices, in the
+   Windows client too:
+
+```sh
+dyskova pair https://disk.example.com
+dyskova set server https://disk.example.com          # for a device that is already connected
+```
+
+**Proxmox** cannot use HTTPS proxies itself, so a small helper from the client package runs on the
+Proxmox host. Add the [APT repository](#add-the-apt-repository) there, then:
+
+```sh
+apt install dyskova-client
+systemctl enable --now dyskova-proxmox@disk.example.com
+```
+
+In Proxmox VE enter `127.0.0.1:8007` as the server. Token, datastore and fingerprint stay the ones
+from the page *Proxmox*. The service must be turned on in the settings as usual.
+
+- **Cloudflare cannot read the data.** Inside the tunnel there is a second TLS 1.3 connection from
+  the device to the server, checked with the certificate the device remembers. Only the web panel
+  in a browser is decrypted by Cloudflare, as with every website there.
+- **Cloudflare Access:** if the hostname is protected by a policy, create a service token with a
+  *Service Auth* policy and pair with
+  `dyskova pair https://disk.example.com --access-id ID --access-secret SECRET`. For Proxmox put
+  `DYSKOVA_ACCESS_ID=` and `DYSKOVA_ACCESS_SECRET=` into `/etc/default/dyskova-proxmox`.
+  The Windows window has no fields for this; use the command there.
+- **Speed and limits:** everything passes Cloudflare, so it is slower than a direct connection, and
+  Cloudflare may limit accounts that send very much. At home use the direct address if you can.
+- **Another computer or container runs `cloudflared`:** add its address to `trusted_proxies` in
+  `server.toml`. Otherwise all visitors seem to have the same address, and wrong sign-ins of one
+  block the others.
+- *Settings → Through the web port (HTTPS)* turns this way off.
+
 ## Configuration
 
 `/etc/dyskova/server.toml` holds what the server needs to start. Restart the service after
@@ -216,6 +276,7 @@ a change.
 | `web_listen` | `[::]:8443` | Web panel |
 | `server_name` | `Dyskova` | Name shown in the panel |
 | `web_cert`, `web_key` | not set | Your own certificate for the panel, PEM files |
+| `trusted_proxies` | `["127.0.0.1", "::1"]` | Proxies that may report the address of a visitor (`CF-Connecting-IP`) |
 
 Everything else is on the page *Settings*, or in `dyskova-server settings`: transport and
 cipher suites, bandwidth limits, days in the trash, encryption method
@@ -299,7 +360,8 @@ In Docker, use `docker exec -it dyskova-server dyskova-server …` instead of `s
 
 ## Upgrade and remove
 
-Install the newer package over the old one. Data, settings and caches are kept, and running
+`sudo apt update && sudo apt upgrade` installs a new version; on Windows open the newer installer.
+Data, settings and caches are kept, and running
 services are restarted. The server package goes first.
 
 Removing a package, even with `apt purge`, never deletes `/var/lib/dyskova`,
@@ -322,7 +384,9 @@ scripts/package-msi.sh target/release/dyskova.exe    # on Linux or WSL
 `scripts/package.sh` needs Docker with buildx, and builds for x86_64 and ARM64.
 
 GitHub does the same for every push (`.github/workflows/build.yml`): the packages are attached to
-the run. A tag such as `v0.5.0` publishes them as a release.
+the run. A tag such as `v0.6.0` publishes them as a release and in the APT repository, which
+`.github/workflows/apt.yml` builds with `scripts/apt-repo.sh`. It needs the secret `APT_SIGNING_KEY`
+and GitHub Pages set to the branch `gh-pages`.
 
 ## Test
 
@@ -332,6 +396,7 @@ scripts/deploy-test.sh                               # installs on the test serv
 scripts/e2e.sh                                       # end-to-end tests there; e2e.sh 02 for one suite
 scripts/e2e-web-container.sh                         # browser suite in a container, if Chromium is missing there
 tests/packages/deb.sh debian:13                      # install, upgrade, remove, purge in a container
+tests/packages/apt.sh debian:13                      # APT repository: install, update, wrong signatures
 tests/packages/docker.sh                             # server image
 scripts/test-ftp.sh                                  # FTP storage against three real servers in containers
 scripts/test-windows.ps1 -Server HOST:PORT -Codes CODE1,CODE2        # on Windows

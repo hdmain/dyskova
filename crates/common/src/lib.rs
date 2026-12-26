@@ -8,6 +8,7 @@ pub mod proto;
 pub mod ratelimit;
 pub mod tls;
 pub mod transport;
+pub mod tunnel;
 
 /// Size of a content chunk. Every file is split at multiples of this size.
 pub const CHUNK_SIZE: usize = 4 * 1024 * 1024;

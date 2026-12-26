@@ -127,6 +127,10 @@ impl App {
         let dir = &config.data_dir;
         std::fs::create_dir_all(dir.join("staging"))
             .with_context(|| format!("cannot use data folder {}", dir.display()))?;
+        // A command may run while the server starts for the first time. Only one of them may
+        // create the database and the certificate.
+        let folder = std::fs::File::open(dir)?;
+        folder.lock().context("cannot lock the data folder")?;
         let db = Db::open(&dir.join("dyskova.db"))?;
         db.tx(|c| {
             if db::get_meta(c, "epoch")?.is_none() {

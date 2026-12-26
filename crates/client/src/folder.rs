@@ -291,7 +291,7 @@ pub fn mount(engine: &Arc<Engine>, config: &MountConfig) -> Result<Mounted> {
         root_file,
         db: Mutex::new(db),
         rt: Handle::current(),
-        device: engine.remote.device_name().to_owned(),
+        device: engine.remote.device_name(),
         limit: AtomicU64::new(limit),
         todo: Mutex::new(Todo { all: true, ..Default::default() }),
         later: Mutex::default(),

@@ -23,6 +23,7 @@ pub fn engine(dir: &Path) -> Arc<Engine> {
         device_name: "test".into(),
         transport: Default::default(),
         cipher_suites: CipherSuite::ALL.to_vec(),
+        access: None,
     };
     let remote = Arc::new(Remote::new(server, 0, 0));
     let stall = Duration::from_millis(200);

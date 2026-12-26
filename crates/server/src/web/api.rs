@@ -756,7 +756,7 @@ async fn pairing(State(web): State<Shared>, user: User, Json(r): Json<Pairing>) 
     tracing::info!(target: AUDIT, user = user.name, "created a pairing code");
     Ok(Json(json!({
         "code": code, "valid_secs": auth::PAIRING_VALID_SECS,
-        "port": web.app.config.transfer_listen.port(),
+        "port": web.app.config.transfer_listen.port(), "web": web.app.settings().web,
     })))
 }
 

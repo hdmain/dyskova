@@ -3,7 +3,7 @@ set -e
 if [ "$1" = configure ] && [ -d /run/systemd/system ]; then
     systemctl --system daemon-reload >/dev/null || true
     # Only services that are running now.
-    systemctl try-restart 'dyskova-client@*.service' >/dev/null || true
+    systemctl try-restart 'dyskova-client@*.service' 'dyskova-proxmox@*.service' >/dev/null || true
 fi
 if [ "$1" = configure ] && [ -z "$2" ]; then
     echo "Start the client for a user with: systemctl enable --now dyskova-client@USER"

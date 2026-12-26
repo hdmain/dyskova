@@ -76,6 +76,7 @@ async fn overview(State(web): State<Shared>, user: User) -> ApiResult {
         .await?;
     answer["enabled"] = settings.pbs.into();
     answer["port"] = settings.pbs_port.into();
+    answer["web"] = settings.web.into();
     answer["problem"] = json!(*shared.app.pbs.problem.lock());
     answer["fingerprint"] = fingerprint.into();
     Ok(Json(answer))

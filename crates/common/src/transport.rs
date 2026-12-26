@@ -1,7 +1,7 @@
 //! QUIC and TCP + TLS 1.3 behind one stream type.
 
-use crate::tls;
-use anyhow::{Context, Result};
+use crate::{tls, tunnel};
+use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
 use rustls_pki_types::ServerName;
@@ -22,13 +22,18 @@ pub enum TransportKind {
     #[default]
     Quic,
     Tcp,
+    /// Through the port of the web panel, see [`crate::tunnel`].
+    Web,
 }
+
+/// Any stream below or above TLS.
+pub trait Io: AsyncRead + AsyncWrite + Send + Unpin {}
+impl<T: AsyncRead + AsyncWrite + Send + Unpin> Io for T {}
 
 /// An encrypted, bidirectional byte stream.
 pub enum BiStream {
     Quic { send: quinn::SendStream, recv: quinn::RecvStream },
-    TcpClient(Box<tokio_rustls::client::TlsStream<TcpStream>>),
-    TcpServer(Box<tokio_rustls::server::TlsStream<TcpStream>>),
+    Tls(Box<dyn Io>),
 }
 
 impl AsyncRead for BiStream {
@@ -39,8 +44,7 @@ impl AsyncRead for BiStream {
     ) -> Poll<std::io::Result<()>> {
         match self.get_mut() {
             Self::Quic { recv, .. } => AsyncRead::poll_read(Pin::new(recv), cx, buf),
-            Self::TcpClient(s) => Pin::new(s).poll_read(cx, buf),
-            Self::TcpServer(s) => Pin::new(s).poll_read(cx, buf),
+            Self::Tls(s) => Pin::new(s).poll_read(cx, buf),
         }
     }
 }
@@ -53,24 +57,21 @@ impl AsyncWrite for BiStream {
     ) -> Poll<std::io::Result<usize>> {
         match self.get_mut() {
             Self::Quic { send, .. } => AsyncWrite::poll_write(Pin::new(send), cx, buf),
-            Self::TcpClient(s) => Pin::new(s).poll_write(cx, buf),
-            Self::TcpServer(s) => Pin::new(s).poll_write(cx, buf),
+            Self::Tls(s) => Pin::new(s).poll_write(cx, buf),
         }
     }
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<std::io::Result<()>> {
         match self.get_mut() {
             Self::Quic { send, .. } => AsyncWrite::poll_flush(Pin::new(send), cx),
-            Self::TcpClient(s) => Pin::new(s).poll_flush(cx),
-            Self::TcpServer(s) => Pin::new(s).poll_flush(cx),
+            Self::Tls(s) => Pin::new(s).poll_flush(cx),
         }
     }
 
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<std::io::Result<()>> {
         match self.get_mut() {
             Self::Quic { send, .. } => AsyncWrite::poll_shutdown(Pin::new(send), cx),
-            Self::TcpClient(s) => Pin::new(s).poll_shutdown(cx),
-            Self::TcpServer(s) => Pin::new(s).poll_shutdown(cx),
+            Self::Tls(s) => Pin::new(s).poll_shutdown(cx),
         }
     }
 }
@@ -211,7 +212,32 @@ impl Connector for TcpConnector {
         let stream = tokio::time::timeout(CONNECT_TIMEOUT, connect)
             .await
             .context("the server did not answer over TCP")??;
-        Ok(BiStream::TcpClient(Box::new(stream)))
+        Ok(BiStream::Tls(Box::new(stream)))
+    }
+}
+
+/// Like [`TcpConnector`], but through a WebSocket.
+pub struct WebConnector {
+    target: tunnel::Target,
+    pin: Vec<u8>,
+    tls: tokio_rustls::TlsConnector,
+}
+
+impl WebConnector {
+    pub fn new(target: tunnel::Target, pin: &[u8], tls: rustls::ClientConfig) -> Self {
+        Self { target, pin: pin.to_vec(), tls: Arc::new(tls).into() }
+    }
+}
+
+#[async_trait]
+impl Connector for WebConnector {
+    async fn open(&self) -> Result<BiStream> {
+        let outer = self.target.open(tunnel::TRANSFER, Some(&self.pin)).await?;
+        let name = ServerName::try_from("dyskova").expect("static name is valid");
+        let stream = tokio::time::timeout(CONNECT_TIMEOUT, self.tls.connect(name, outer))
+            .await
+            .context("the server did not answer through the web port")??;
+        Ok(BiStream::Tls(Box::new(stream)))
     }
 }
 
@@ -223,5 +249,6 @@ pub fn connector(
     Ok(match kind {
         TransportKind::Quic => Arc::new(QuicConnector::new(addr, tls)?),
         TransportKind::Tcp => Arc::new(TcpConnector::new(addr, tls)),
+        TransportKind::Web => bail!("the web port needs an address that starts with https://"),
     })
 }

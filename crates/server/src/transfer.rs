@@ -16,7 +16,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncWriteExt, DuplexStream};
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
@@ -166,13 +166,28 @@ async fn serve_tcp(
             let _ = tcp.set_nodelay(true);
             match tokio::time::timeout(Duration::from_secs(10), tls.accept(tcp)).await {
                 Ok(Ok(stream)) => {
-                    serve_stream(app, BiStream::TcpServer(Box::new(stream)), peer, stop).await;
+                    serve_stream(app, BiStream::Tls(Box::new(stream)), peer, stop).await;
                 }
                 Ok(Err(e)) => tracing::debug!(%peer, "TLS handshake failed: {e}"),
                 Err(_) => tracing::debug!(%peer, "TLS handshake timed out"),
             }
         });
     }
+}
+
+/// Serves a connection that arrived through the port of the web panel.
+pub async fn serve_tunnel(
+    app: &Arc<App>,
+    io: DuplexStream,
+    peer: SocketAddr,
+    stop: CancellationToken,
+) -> Result<()> {
+    let suites = app.settings().cipher_suites.clone();
+    let tls = tls::server_config(app.cert.clone(), app.tls_key(), &suites, TransportKind::Web)?;
+    let accept = tokio_rustls::TlsAcceptor::from(Arc::new(tls)).accept(io);
+    let stream = tokio::time::timeout(Duration::from_secs(15), accept).await??;
+    serve_stream(app.clone(), BiStream::Tls(Box::new(stream)), peer, stop).await;
+    Ok(())
 }
 
 fn error(code: ErrorCode, message: impl Into<String>) -> Response {

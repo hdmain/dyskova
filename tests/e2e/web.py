@@ -36,16 +36,16 @@ def totp(secret, at=None):
 
 
 class Browser:
-    def __init__(self, dark=False):
+    def __init__(self, dark=False, url=URL):
         options = webdriver.ChromeOptions()
         for arg in ("--headless=new", "--no-sandbox", "--disable-dev-shm-usage", "--ignore-certificate-errors",
-                    "--window-size=1280,860"):
+                    "--window-size=1280,860", f"--host-resolver-rules=MAP disk.example.com:443 {URL.split('/')[2]}"):
             options.add_argument(arg)
         options.set_capability("goog:loggingPrefs", {"browser": "ALL"})
         self.d = webdriver.Chrome(options=options, service=webdriver.ChromeService("/usr/bin/chromedriver"))
         if dark:
             self.d.execute_cdp_cmd("Emulation.setEmulatedMedia", {"features": [{"name": "prefers-color-scheme", "value": "dark"}]})
-        self.d.get(URL)
+        self.d.get(url)
 
     def wait(self, what, test, seconds=15):
         end = time.time() + seconds
@@ -216,7 +216,9 @@ try:
     port = str(int(URL.rsplit(":", 1)[1].strip("/")) + 7)
     b.page("Proxmox", "proxmox"); b.see("The service for Proxmox is off"); b.see("There is no Proxmox backup yet")
     b.page("Settings", "settings"); b.fill(pbs_port="80"); b.click("Save settings"); b.see("between 1024 and 65535")
-    b.fill(pbs=True, pbs_port=port); b.click("Save settings"); b.see("Settings saved")
+    b.fill(web=False, pbs=True, pbs_port=port); b.click("Save settings"); b.see("Settings saved")
+    check('"web": false' in server("settings"), "the way through the web port can be turned off")
+    b.fill(web=True); b.click("Save settings"); b.wait("saved setting", lambda: '"web": true' in server("settings"))
     b.page("Proxmox", "proxmox"); b.gone("The service for Proxmox is off"); b.click("Create token"); b.fill(name="pve"); b.click("Create")
     login = b.wait("token", lambda: b.d.find_element(By.ID, "token-login").text); secret = b.d.find_element(By.ID, "token-secret").text; b.shot("token")
     check(login == "ann@pbs!pve" and len(secret) == 64, "a token is created and shown once")
@@ -235,6 +237,11 @@ try:
     bob = Browser(dark=True); others.append(bob)
     bob.login("bob", bob_pw); bob.see("Devices online")
     check(bob.menu() == ["dashboard", "disks", "trash", "proxmox", "devices", "account"], "a user sees only their pages")
+    away = Browser(url="https://disk.example.com"); others.append(away)
+    away.login("bob", bob_pw); away.see("Devices online"); away.page("Proxmox", "proxmox")
+    away.see("systemctl enable --now dyskova-proxmox@disk.example.com"); away.shot("proxmox-tunnel")
+    away.page("Devices", "devices"); away.click("Pair device")
+    away.see("dyskova pair https://disk.example.com"); ok("behind a proxy the panel shows its address in the commands")
     bob.d.get(URL + "/#users"); time.sleep(0.5)
     check(bob.d.title.startswith("Dashboard"), "admin pages cannot be opened by address")
     bob.page("Virtual disks", "disks"); bob.see("You have no virtual disk yet"); ok("other people's disks are hidden")

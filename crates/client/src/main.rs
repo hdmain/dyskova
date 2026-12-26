@@ -17,6 +17,7 @@ mod fuse;
 mod ipc;
 #[cfg(windows)]
 mod placed;
+mod relay;
 mod remote;
 #[cfg_attr(windows, allow(dead_code, reason = "files of the folder keep their content themselves"))]
 mod store;
@@ -32,6 +33,7 @@ use config::{Config, MountConfig};
 use dyskova_common::DEFAULT_TRANSFER_PORT;
 use dyskova_common::tls::CipherSuite;
 use dyskova_common::transport::TransportKind;
+use dyskova_common::tunnel::{self, AccessToken, Target};
 use ipc::{Answer, Command as Control};
 use std::path::{Path, PathBuf};
 use tokio_util::sync::CancellationToken;
@@ -57,16 +59,30 @@ enum Command {
     },
     /// Connect this device to a server with a one-time code
     Pair {
-        /// Server address, HOST or HOST:PORT
+        /// Server address: HOST, HOST:PORT or, for example through a Cloudflare Tunnel, https://HOST
         server: String,
         /// Pairing code; read from standard input when omitted
         code: Option<String>,
         /// Name shown on the server; the host name by default
         #[arg(long)]
         name: Option<String>,
-        /// quic or tcp
+        /// quic or tcp; an address with https:// uses neither
         #[arg(long, default_value = "quic", value_parser = parse_transport)]
         transport: TransportKind,
+        #[command(flatten)]
+        access: Access,
+    },
+    /// Let Proxmox VE on this computer reach a Dyskova server over HTTPS, for example
+    /// through a Cloudflare Tunnel. The storage in Proxmox then uses the address given
+    /// with --listen
+    Proxmox {
+        /// Address of the web panel, https://HOST
+        server: String,
+        /// Address on this computer for Proxmox
+        #[arg(long, default_value = "127.0.0.1:8007")]
+        listen: std::net::SocketAddr,
+        #[command(flatten)]
+        access: Access,
     },
     /// List the disks this device may use
     Disks,
@@ -101,8 +117,31 @@ enum Command {
     Forget,
     /// Change a setting: upload-limit, download-limit (bytes per second, for
     /// example 5M, 0 is unlimited), write-stall (seconds), transport (quic or
-    /// tcp) or cipher-suites (comma separated)
+    /// tcp), cipher-suites (comma separated) or server (a new address of the same
+    /// server: HOST, HOST:PORT or https://HOST)
     Set { key: String, value: String },
+}
+
+/// Service token, for servers behind Cloudflare Access.
+#[derive(clap::Args)]
+struct Access {
+    /// Client ID of a service token of Cloudflare Access
+    #[arg(long = "access-id", env = "DYSKOVA_ACCESS_ID", requires = "secret")]
+    id: Option<String>,
+    /// Client secret of the token; better set DYSKOVA_ACCESS_SECRET, which others cannot see
+    #[arg(
+        long = "access-secret",
+        env = "DYSKOVA_ACCESS_SECRET",
+        requires = "id",
+        hide_env_values = true
+    )]
+    secret: Option<String>,
+}
+
+impl Access {
+    fn token(self) -> Option<AccessToken> {
+        self.id.zip(self.secret).map(|(id, secret)| AccessToken { id, secret })
+    }
 }
 
 #[derive(Subcommand)]
@@ -153,6 +192,17 @@ fn parse_transport(text: &str) -> Result<TransportKind, String> {
         "tcp" => Ok(TransportKind::Tcp),
         _ => Err("use quic or tcp".into()),
     }
+}
+
+/// Adds the usual port unless there is one.
+fn full_address(server: &str) -> Result<String> {
+    let server = server.trim();
+    if tunnel::is_web(server) {
+        Target::new(server, None)?;
+    } else if !server.contains(':') || server.ends_with(']') {
+        return Ok(format!("{server}:{DEFAULT_TRANSFER_PORT}"));
+    }
+    Ok(server.to_owned())
 }
 
 /// Parses sizes such as `500G`, `15GB`, `100MiB` (powers of 1024).
@@ -306,7 +356,8 @@ async fn execute(command: Command, dir: PathBuf) -> Result<()> {
             });
             daemon::run(dir, stop).await
         }
-        Command::Pair { server, code, name, transport } => {
+        Command::Pair { server, code, name, transport, access } => {
+            let address = full_address(&server)?;
             let mut config = Config::load(&dir)?;
             if config.server.is_some() && !config.mounts.is_empty() {
                 bail!("this device is already paired; remove its mounts before pairing again");
@@ -322,17 +373,22 @@ async fn execute(command: Command, dir: PathBuf) -> Result<()> {
                     line
                 }
             };
-            let address = if server.contains(':') && !server.ends_with(']') {
-                server
-            } else {
-                format!("{server}:{DEFAULT_TRANSFER_PORT}")
-            };
             let name = name.unwrap_or_else(host_name);
-            let paired = remote::pair(&address, &code, &name, transport, &CipherSuite::ALL).await?;
+            let access = access.token();
+            let suites = &CipherSuite::ALL;
+            let paired =
+                remote::pair(&address, &code, &name, transport, suites, access.as_ref()).await?;
             config.server = Some(paired);
             apply(&dir, &config).await?;
             println!("paired with {address} as {name}");
             Ok(())
+        }
+        Command::Proxmox { server, listen, access } => {
+            let target = Target::new(&server, access.token())?;
+            tokio::select! {
+                result = relay::run(target, listen) => result,
+                () = wait_for_signal() => Ok(()),
+            }
         }
         Command::Disks => {
             let config = Config::load(&dir)?;
@@ -397,9 +453,21 @@ async fn execute(command: Command, dir: PathBuf) -> Result<()> {
                 "upload-limit" => config.upload_limit = size()?,
                 "download-limit" => config.download_limit = size()?,
                 "write-stall" => config.write_stall_secs = Some(value.parse()?),
+                "server" => {
+                    let server = config.server.as_mut().context("pair this device first")?;
+                    server.address = full_address(&value)?;
+                    server.transport = match tunnel::is_web(&server.address) {
+                        true => TransportKind::Web,
+                        false if server.transport == TransportKind::Web => TransportKind::Quic,
+                        false => server.transport,
+                    };
+                }
                 "transport" | "cipher-suites" => {
                     let server = config.server.as_mut().context("pair this device first")?;
                     if key == "transport" {
+                        if tunnel::is_web(&server.address) {
+                            bail!("an address with https:// has no other transport");
+                        }
                         server.transport = parse_transport(&value).map_err(anyhow::Error::msg)?;
                     } else {
                         let names: Vec<_> = value.split(',').map(str::trim).collect();

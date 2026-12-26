@@ -5,7 +5,7 @@ use anyhow::{Context, Result, bail};
 use dyskova_common::DEFAULT_TRANSFER_PORT;
 use dyskova_common::tls::CipherSuite;
 use serde::{Deserialize, Serialize};
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 
 /// Values needed before the database can be opened. Everything else lives in
@@ -21,6 +21,9 @@ pub struct Config {
     /// panel uses the self-signed certificate of the server.
     pub web_cert: Option<PathBuf>,
     pub web_key: Option<PathBuf>,
+    /// Proxies that may tell the address of a visitor (`CF-Connecting-IP`), such as
+    /// cloudflared on this computer.
+    pub trusted_proxies: Vec<IpAddr>,
 }
 
 impl Default for Config {
@@ -32,6 +35,7 @@ impl Default for Config {
             server_name: "Dyskova".into(),
             web_cert: None,
             web_key: None,
+            trusted_proxies: vec![Ipv4Addr::LOCALHOST.into(), Ipv6Addr::LOCALHOST.into()],
         }
     }
 }
@@ -54,6 +58,9 @@ impl Config {
 pub struct Settings {
     pub quic: bool,
     pub tcp: bool,
+    /// Devices and Proxmox may also connect through the port of the web panel, which is the
+    /// only way through a Cloudflare Tunnel.
+    pub web: bool,
     pub cipher_suites: Vec<CipherSuite>,
     /// Bytes per second, 0 means unlimited.
     pub upload_limit: u64,
@@ -83,6 +90,7 @@ impl Default for Settings {
         Self {
             quic: true,
             tcp: true,
+            web: true,
             cipher_suites: CipherSuite::ALL.to_vec(),
             upload_limit: 0,
             download_limit: 0,
@@ -102,7 +110,7 @@ impl Default for Settings {
 
 impl Settings {
     pub fn validate(&self) -> Result<()> {
-        if !self.quic && !self.tcp {
+        if !self.quic && !self.tcp && !self.web {
             bail!("enable at least one transport");
         }
         if self.cipher_suites.is_empty() {
@@ -142,7 +150,11 @@ mod tests {
         assert!(toml::from_str::<Config>("data_dri = '/x'").is_err());
         assert!(toml::from_str::<Config>("web_listen = '127.0.0.1:1'").is_ok());
         assert!(Settings::default().validate().is_ok());
-        assert!(Settings { quic: false, tcp: false, ..Default::default() }.validate().is_err());
+        assert!(
+            Settings { quic: false, tcp: false, web: false, ..Default::default() }
+                .validate()
+                .is_err()
+        );
         assert!(Settings { cipher_suites: vec![], ..Default::default() }.validate().is_err());
     }
 }

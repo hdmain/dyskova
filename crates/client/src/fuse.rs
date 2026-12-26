@@ -19,6 +19,7 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::runtime::Handle;
 
@@ -26,6 +27,8 @@ use tokio::runtime::Handle;
 /// this only limits how long a missed announcement could matter.
 const TTL: Duration = Duration::from_secs(1);
 const BLOCK: u32 = 4096;
+/// How long other programs may keep a mount that is being ended.
+const PATIENCE: Duration = Duration::from_secs(3);
 
 impl From<FsError> for Errno {
     fn from(e: FsError) -> Self {
@@ -519,13 +522,41 @@ impl Mounted {
 
 impl Drop for Mounted {
     fn drop(&mut self) {
-        if let Some(session) = self.session.take()
-            && let Err(e) = session.umount_and_join()
-        {
+        let Some(session) = self.session.take() else { return };
+        // Containers that were given a folder above keep a copy of the mount, and then the
+        // session would never end.
+        let abort = abort_file(&self.mountpoint);
+        let (done, wait) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            if wait.recv_timeout(PATIENCE) == Err(RecvTimeoutError::Timeout)
+                && let Some(abort) = abort
+            {
+                tracing::warn!("another program still holds the mount, ending it");
+                if let Err(e) = std::fs::write(&abort, "1") {
+                    tracing::error!("cannot write {}: {e}", abort.display());
+                }
+            }
+        });
+        if let Err(e) = session.umount_and_join() {
             tracing::warn!("{} is busy ({e}), detaching it", self.mountpoint.display());
             detach(&self.mountpoint);
         }
+        drop(done);
     }
+}
+
+/// The file that ends the connection of a mount for everybody.
+fn abort_file(mountpoint: &Path) -> Option<std::path::PathBuf> {
+    let mounts = std::fs::read_to_string("/proc/self/mountinfo").ok()?;
+    let number = connection_number(&mounts, mountpoint.to_str()?)?;
+    Some(format!("/sys/fs/fuse/connections/{number}/abort").into())
+}
+
+fn connection_number(mounts: &str, mountpoint: &str) -> Option<u32> {
+    let escaped = mountpoint.replace('\\', "\\134").replace(' ', "\\040");
+    // The last one is on top.
+    let line = mounts.lines().rev().find(|l| l.split(' ').nth(4) == Some(&escaped))?;
+    line.split(' ').nth(2)?.strip_prefix("0:")?.parse().ok()
 }
 
 fn detach(mountpoint: &Path) {
@@ -599,6 +630,18 @@ pub fn mount(engine: &Arc<Engine>, config: &crate::config::MountConfig) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn connection_of_a_mount() {
+        let mounts = "22 1 0:21 / /mnt/a rw - fuse dyskova rw\n\
+            23 1 8:1 / /mnt/disk rw - ext4 /dev/sda1 rw\n\
+            24 1 0:46 / /mnt/my\\040disk rw - fuse dyskova rw\n\
+            25 1 0:47 / /mnt/a rw - fuse dyskova rw\n";
+        assert_eq!(connection_number(mounts, "/mnt/a"), Some(47));
+        assert_eq!(connection_number(mounts, "/mnt/my disk"), Some(46));
+        assert_eq!(connection_number(mounts, "/mnt/disk"), None);
+        assert_eq!(connection_number(mounts, "/mnt/b"), None);
+    }
 
     #[test]
     fn times_before_1970_survive() {

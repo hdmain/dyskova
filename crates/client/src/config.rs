@@ -4,6 +4,7 @@ use anyhow::{Context, Result, bail};
 use dyskova_common::ids::Id;
 use dyskova_common::tls::CipherSuite;
 use dyskova_common::transport::TransportKind;
+use dyskova_common::tunnel::AccessToken;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -24,6 +25,17 @@ pub struct ServerConfig {
     pub transport: TransportKind,
     #[serde(default = "all_suites")]
     pub cipher_suites: Vec<CipherSuite>,
+    /// Lets this device through Cloudflare Access.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access: Option<AccessToken>,
+}
+
+impl ServerConfig {
+    /// Whether only the way to the server differs, and not the server or this device.
+    pub fn same_device(&self, other: &Self) -> bool {
+        (self.device, self.token, self.fingerprint, &self.device_name)
+            == (other.device, other.token, other.fingerprint, &other.device_name)
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -183,6 +195,7 @@ mod tests {
                 device_name: "pc".into(),
                 transport: TransportKind::Tcp,
                 cipher_suites: vec![CipherSuite::ChaCha20Poly1305],
+                access: Some(AccessToken { id: "id".into(), secret: "secret".into() }),
             }),
             ..Default::default()
         };

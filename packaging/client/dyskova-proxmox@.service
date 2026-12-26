@@ -1,0 +1,26 @@
+[Unit]
+Description=Connection of Proxmox VE to the Dyskova server %i
+After=network-online.target
+Wants=network-online.target
+
+# The name after @ is the host of the web panel. A service token for Cloudflare Access can
+# stand in the file below as DYSKOVA_ACCESS_ID=... and DYSKOVA_ACCESS_SECRET=...
+[Service]
+Type=simple
+EnvironmentFile=-/etc/default/dyskova-proxmox
+ExecStart=/usr/bin/dyskova proxmox https://%i
+Restart=on-failure
+RestartSec=5
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+CapabilityBoundingSet=
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

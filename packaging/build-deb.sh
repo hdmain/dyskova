@@ -14,7 +14,7 @@ chmod 755 "$root"
 install -d "$root/DEBIAN" "$root/usr/bin" "$root/usr/lib/systemd/system" "$root/usr/share/doc/$package"
 case "$kind" in
     server)
-        program=dyskova-server unit=dyskova-server.service
+        program=dyskova-server
         depends="libc6 (>= 2.35), libgcc-s1, passwd, ca-certificates"
         summary="virtual disks backed by encrypted cloud storage (server)"
         details=" Stores the chunks of virtual disks in local folders, S3, WebDAV or Google
@@ -24,8 +24,8 @@ case "$kind" in
         echo /etc/dyskova/server.toml >"$root/DEBIAN/conffiles"
         ;;
     client)
-        program=dyskova unit=dyskova-client@.service
-        depends="libc6 (>= 2.35), libgcc-s1, fuse3"
+        program=dyskova
+        depends="libc6 (>= 2.35), libgcc-s1, ca-certificates, fuse3"
         summary="virtual disks backed by encrypted cloud storage (client)"
         details=" Mounts virtual disks of a Dyskova server and keeps a small local cache, so
  files in use open quickly and work offline."
@@ -33,7 +33,9 @@ case "$kind" in
     *) echo "unknown package $kind" >&2; exit 2 ;;
 esac
 install -m 755 "$bin/$program" "$root/usr/bin/$program"
-install -m 644 "$here/$kind/$unit" "$root/usr/lib/systemd/system/$unit"
+for unit in "$here/$kind"/*.service; do
+    install -m 644 "$unit" "$root/usr/lib/systemd/system/"
+done
 install -m 644 "$here/copyright" "$root/usr/share/doc/$package/copyright"
 for script in postinst prerm postrm; do
     install -m 755 "$here/$kind/$script" "$root/DEBIAN/$script"
