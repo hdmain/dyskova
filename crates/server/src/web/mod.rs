@@ -1,7 +1,8 @@
 //! Web panel: HTTPS server, sessions and access control.
 
 mod api;
-mod limit;
+pub(crate) mod limit;
+pub mod proxmox;
 pub mod setup;
 #[cfg(test)]
 mod tests;
@@ -256,38 +257,52 @@ fn router(web: Shared, custom_cert: bool) -> Router {
         .route("/app.js", asset("text/javascript", include_str!("../../assets/app.js")))
         .route("/style.css", asset("text/css", include_str!("../../assets/style.css")))
         .route("/logo.svg", asset("image/svg+xml", include_str!("../../assets/logo.svg")))
-        .nest("/api", api::routes().merge(setup::routes()))
+        .nest("/api", api::routes().merge(setup::routes()).merge(proxmox::routes()))
         .fallback(|| async { ApiError::not_found("this page") })
         .layer(axum::extract::DefaultBodyLimit::max(64 * 1024))
         .layer(axum::middleware::from_fn_with_state(custom_cert, add_headers))
         .with_state(web)
 }
 
-fn tls_config(app: &App) -> Result<(rustls::ServerConfig, bool)> {
+/// Certificate chain and key of the panel, and whether they are not our own.
+fn identity(app: &App) -> Result<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>, bool)> {
     let custom = app.config.web_cert.as_ref().zip(app.config.web_key.as_ref());
-    let (chain, key) = match custom {
+    Ok(match custom {
         Some((cert, key)) => (
             CertificateDer::pem_file_iter(cert)
                 .and_then(Iterator::collect::<Result<Vec<_>, _>>)
                 .with_context(|| format!("cannot read {}", cert.display()))?,
             PrivateKeyDer::from_pem_file(key)
                 .with_context(|| format!("cannot read {}", key.display()))?,
+            true,
         ),
-        None => (vec![app.cert.clone()], app.tls_key()),
-    };
+        None => (vec![app.cert.clone()], app.tls_key(), false),
+    })
+}
+
+/// SHA-256 of the certificate, written as Proxmox expects it.
+fn fingerprint(app: &App) -> Result<String> {
+    let (chain, ..) = identity(app)?;
+    let digest = dyskova_common::tls::fingerprint(chain.first().context("no certificate")?);
+    Ok(digest.map(|b| format!("{b:02x}")).join(":"))
+}
+
+/// TLS for the panel and for Proxmox, and whether the certificate is not our own.
+pub fn tls_config(app: &App, protocols: &[&[u8]]) -> Result<(rustls::ServerConfig, bool)> {
+    let (chain, key, custom) = identity(app)?;
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let mut tls = rustls::ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .with_no_client_auth()
         .with_single_cert(chain, key)
         .context("the certificate of the web panel is not usable")?;
-    tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
-    Ok((tls, custom.is_some()))
+    tls.alpn_protocols = protocols.iter().map(|p| p.to_vec()).collect();
+    Ok((tls, custom))
 }
 
 pub async fn run(app: Arc<App>, stop: CancellationToken) -> Result<()> {
     let addr = app.config.web_listen;
-    let (tls, custom_cert) = tls_config(&app)?;
+    let (tls, custom_cert) = tls_config(&app, &[b"h2", b"http/1.1"])?;
     let web = Web::new(app);
     setup::announce(&web.app)?;
     let handle = axum_server::Handle::new();

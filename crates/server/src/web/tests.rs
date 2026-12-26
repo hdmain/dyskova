@@ -164,6 +164,64 @@ async fn people_see_only_their_own_disks_and_devices() {
 }
 
 #[tokio::test]
+async fn proxmox_tokens_and_backups_belong_to_people() {
+    let panel = Panel::with_users();
+    let (ann, bob) = (panel.sign_in("ann", ADMIN).await, panel.sign_in("bob", USER).await);
+    let (ann_id, backup) = panel
+        .web
+        .app
+        .db
+        .tx(|c| {
+            let ann = auth::user_by_name(c, "ann")?;
+            c.execute("INSERT INTO storages VALUES ('s', 'local', '{}', 0)", [])?;
+            let disk = crate::meta::create_disk(c, "private", ann, "s", 1 << 30)?;
+            let sql = "INSERT INTO pbs_snapshots (disk, ns, kind, name, time, owner, protected)
+                       VALUES (?1, '', 'vm', '100', 1000, 'x', 1)";
+            c.execute(sql, [disk.0])?;
+            let id = c.last_insert_rowid();
+            let raw = crate::pbs::format::make_blob(br#"{"files": []}"#);
+            crate::pbs::db::save_file(
+                c,
+                id,
+                &crate::pbs::db::FileRow::blob("index.json.blob", raw),
+            )?;
+            Ok((ann, id))
+        })
+        .unwrap();
+    let new = |name: &str, user: Option<String>| json!({ "name": name, "user": user });
+    let foreign = panel.call(&bob, "POST", "/proxmox/tokens", new("x", Some(ann_id.to_string())));
+    assert_eq!(foreign.await.status, StatusCode::FORBIDDEN);
+    let made = panel.call(&bob, "POST", "/proxmox/tokens", new("mine", None)).await;
+    assert_eq!(made.body["login"], "bob@pbs!mine");
+    for bad in ["mine", "MINE", "", "a b", "a!b"] {
+        let status = panel.call(&bob, "POST", "/proxmox/tokens", new(bad, None)).await.status;
+        assert!(status.is_client_error(), "{bad:?}");
+    }
+    let made = panel.call(&ann, "POST", "/proxmox/tokens", new("other", None)).await;
+    assert_eq!(made.status, StatusCode::OK);
+
+    let page = panel.call(&bob, "GET", "/proxmox", Value::Null).await.body;
+    assert_eq!((&page["backups"], &page["datastores"]), (&json!([]), &json!([])));
+    assert_eq!(page["tokens"].as_array().unwrap().len(), 1);
+    assert!(!page.to_string().contains("secret") && page["enabled"] == json!(false));
+    assert_eq!(page["fingerprint"].as_str().unwrap().len(), 95);
+    let path = format!("/proxmox/backups/{backup}");
+    let change = |protected: bool| json!({ "protected": protected });
+    assert!(panel.call(&bob, "PUT", &path, change(false)).await.status.is_client_error());
+    assert!(panel.call(&bob, "DELETE", &path, json!({})).await.status.is_client_error());
+    let token = panel.call(&bob, "DELETE", "/proxmox/tokens/other", json!({})).await;
+    assert!(token.status.is_client_error());
+
+    let page = panel.call(&ann, "GET", "/proxmox", Value::Null).await.body;
+    assert_eq!(page["backups"][0]["backup-id"], "100");
+    assert!(panel.call(&ann, "DELETE", &path, json!({})).await.status.is_client_error());
+    assert_eq!(panel.call(&ann, "PUT", &path, change(false)).await.status, StatusCode::OK);
+    assert_eq!(panel.call(&ann, "DELETE", &path, json!({})).await.status, StatusCode::OK);
+    let token = panel.call(&ann, "DELETE", "/proxmox/tokens/mine", json!({})).await;
+    assert_eq!(token.status, StatusCode::OK);
+}
+
+#[tokio::test]
 async fn changes_need_the_csrf_token() {
     let panel = Panel::with_users();
     let ann = panel.sign_in("ann", ADMIN).await;

@@ -157,3 +157,6 @@ dialog .body { padding: 16px; display: grid; gap: 13px; }
   .btn { min-height: 38px; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+.facts { width: auto; }
+.facts th { padding-right: 24px; }
+.facts td { overflow-wrap: anywhere; white-space: normal; }

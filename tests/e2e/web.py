@@ -1,5 +1,5 @@
 """Drives the web panel in Chromium. Started by 05_web.sh."""
-import base64, hashlib, hmac, json, os, secrets, struct, subprocess, sys, time
+import base64, hashlib, hmac, json, os, secrets, ssl, struct, subprocess, sys, time, urllib.error, urllib.request
 from selenium import webdriver
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support.ui import Select
@@ -212,10 +212,29 @@ try:
     check('"trash_days": 14' in saved and '"aes-256-gcm"' in saved, "settings reach the server")
     b.fill(trash_days="0"); b.click("Save settings"); b.see("between 1 and 3650"); ok("invalid settings are refused")
 
+    step("Proxmox")
+    port = str(int(URL.rsplit(":", 1)[1].strip("/")) + 7)
+    b.page("Proxmox", "proxmox"); b.see("The service for Proxmox is off"); b.see("There is no Proxmox backup yet")
+    b.page("Settings", "settings"); b.fill(pbs_port="80"); b.click("Save settings"); b.see("between 1024 and 65535")
+    b.fill(pbs=True, pbs_port=port); b.click("Save settings"); b.see("Settings saved")
+    b.page("Proxmox", "proxmox"); b.gone("The service for Proxmox is off"); b.click("Create token"); b.fill(name="pve"); b.click("Create")
+    login = b.wait("token", lambda: b.d.find_element(By.ID, "token-login").text); secret = b.d.find_element(By.ID, "token-secret").text; b.shot("token")
+    check(login == "ann@pbs!pve" and len(secret) == 64, "a token is created and shown once")
+    b.top().find_element(By.CSS_SELECTOR, "[aria-label=Close]").click(); b.see(f"127.0.0.1:{port}"); b.shot("proxmox")
+    raw = ssl.get_server_certificate(("127.0.0.1", int(port)))
+    fingerprint = hashlib.sha256(ssl.PEM_cert_to_DER_cert(raw)).hexdigest()
+    check(b.d.find_element(By.ID, "fingerprint").text.replace(":", "") == fingerprint, "the page shows the fingerprint of the service")
+    request = urllib.request.Request(f"https://127.0.0.1:{port}/api2/json/admin/datastore", headers={"Authorization": f"PBSAPIToken={login}:{secret}"})
+    trust = ssl.create_default_context(cadata=raw); trust.check_hostname = False
+    check(json.load(urllib.request.urlopen(request, context=trust))["data"] == [{"store": "data"}], "the token opens the service")
+    b.row("pve"); b.click("Delete token"); b.click("Delete"); b.see("Token deleted"); b.see("There is no token yet")
+    try: urllib.request.urlopen(request, context=trust); check(False, "a deleted token was accepted")
+    except urllib.error.HTTPError as e: check(e.code == 401, "a deleted token is refused")
+
     step("roles")
     bob = Browser(dark=True); others.append(bob)
     bob.login("bob", bob_pw); bob.see("Devices online")
-    check(bob.menu() == ["dashboard", "disks", "trash", "devices", "account"], "a user sees only their pages")
+    check(bob.menu() == ["dashboard", "disks", "trash", "proxmox", "devices", "account"], "a user sees only their pages")
     bob.d.get(URL + "/#users"); time.sleep(0.5)
     check(bob.d.title.startswith("Dashboard"), "admin pages cannot be opened by address")
     bob.page("Virtual disks", "disks"); bob.see("You have no virtual disk yet"); ok("other people's disks are hidden")

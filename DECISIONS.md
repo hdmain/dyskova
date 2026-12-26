@@ -105,6 +105,26 @@
 - **Metadata backups bypass it** and first send everything that waits. Otherwise a restore could
   find files whose data never left the old server.
 
+## Proxmox
+
+- **The protocol of Proxmox Backup Server instead of a plug-in.** Proxmox VE then needs nothing
+  new, and backups are incremental. The protocol was taken from its manual and checked against
+  the behaviour of its programs. No code of Proxmox is used, because it has another licence.
+- **Blocks of backups are objects of the disk, not files on it.** A machine of 1 TB has 250 000
+  blocks. As files they would slow down every device that syncs the disk. As objects below
+  `data/DISK/pbs` they use the same cache, layers and encryption, and go away with the disk.
+- **API tokens only.** A sign-in with the password of the panel would go around the second factor.
+- **Anyone with access to a disk may continue its backups.** Proxmox Backup Server binds a group
+  to one token. Here a new token would make all following backups fail.
+- **The list of blocks of a backup is stored as differences of numbers**, packed with zstd. A disk
+  of 1 TB takes about 1 KB instead of 8 MB when its blocks were stored in order, which matters
+  because every metadata backup copies the database.
+- **A backup exists only once it is finished.** Until then it is in memory, so an interrupted one
+  leaves nothing behind but blocks that the next cleaning removes.
+- **The service has its own port and speaks only HTTP/1.1 there**, because clients switch to
+  HTTP/2 inside the connection. A port that is in use does not stop the server, the panel shows it.
+- **No tasks.** Proxmox VE does not need them. Programs that ask for a task get "not offered".
+
 ## Backup and restore
 
 - **Backups go to every provider that holds data of a disk**, by default every 15 minutes

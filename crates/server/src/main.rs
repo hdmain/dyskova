@@ -12,6 +12,7 @@ mod control;
 mod db;
 mod logs;
 mod meta;
+mod pbs;
 mod storage;
 #[cfg(test)]
 mod tests;
@@ -136,6 +137,8 @@ enum UserCommand {
     Password { name: String },
     /// Turn off the second factor of a user who lost their phone
     ResetTotp { name: String },
+    /// Create an API token with which Proxmox stores backups on the disks of a user
+    ProxmoxToken { name: String, token: String },
 }
 
 #[derive(Subcommand)]
@@ -414,6 +417,12 @@ async fn execute(cli: Cli, config: Config) -> Result<()> {
             println!("password changed");
             Ok(())
         }
+        Command::User(UserCommand::ProxmoxToken { name, token }) => {
+            let secret =
+                app.db.tx(|c| pbs::db::create_token(c, auth::user_by_name(c, &name)?, &token))?;
+            println!("{}\n{secret}", web::proxmox::login(&name, &token));
+            Ok(())
+        }
         Command::User(UserCommand::ResetTotp { name }) => {
             app.db.tx(|c| auth::set_totp(c, auth::user_by_name(c, &name)?, None, 0))?;
             println!("second factor of {name} turned off");
@@ -545,8 +554,11 @@ async fn check_disk(app: &App, name: &str, read: bool) -> Result<()> {
             bad += 1;
         }
     }
-    let extra = (objects.len() + bad).saturating_sub(chunks.len());
-    println!("{} chunks, {bad} bad, {extra} unreferenced objects", chunks.len());
+    let (backups, bad_backups) = pbs::check(app, disk, &objects, read).await?;
+    bad += bad_backups;
+    let count = chunks.len() + backups;
+    let extra = (objects.len() + bad).saturating_sub(count);
+    println!("{count} chunks, {bad} bad, {extra} unreferenced objects");
     if bad > 0 { bail!("the disk has missing or damaged chunks") } else { Ok(()) }
 }
 
@@ -599,6 +611,7 @@ async fn serve(app: Arc<App>) -> Result<()> {
     let sampler = app.clone();
     tokio::spawn(async move { sampler.sample_traffic().await });
     let mut panel = tokio::spawn(web::run(app.clone(), stop.clone()));
+    let proxmox = tokio::spawn(pbs::run(app.clone(), stop.clone()));
     let mut transfer = tokio::spawn(transfer::run(app, stop.clone()));
 
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
@@ -610,7 +623,8 @@ async fn serve(app: Arc<App>) -> Result<()> {
     }
     tracing::info!("shutting down");
     stop.cancel();
-    let (transfer, panel) = tokio::join!(transfer, panel);
+    let (transfer, panel, proxmox) = tokio::join!(transfer, panel, proxmox);
+    proxmox?;
     transfer??;
     panel?
 }

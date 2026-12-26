@@ -103,7 +103,7 @@ stop_server -KILL; docker unpause "$DAV_NAME" >/dev/null; start_server
 cli a flush --timeout 60 >/dev/null; cli a drop-cache >/dev/null
 cmp "$WORK/late" "$WORK/mnt-a-full/late" || fail "the late file differs"
 ok "an upload survives kill -9 and an outage of WebDAV"
-if grep -q "423" "$WORK/server.log"; then fail "parallel uploads collided at WebDAV"; fi
+if grep -Eq "(status: |=> )423|Locked" "$WORK/server.log"; then fail "parallel uploads collided at WebDAV"; fi
 find "$WORK/dav/main" -mindepth 1 -maxdepth 1 -name '[a-v0-9]*' -exec mv {} "$WORK/taken" \;
 random_file "$WORK/new" $((5 * MIB)); cp "$WORK/new" "$WORK/mnt-a-full/new"; cli a flush --timeout 40 >/dev/null
 cp -a "$WORK/taken/." "$(find "$WORK/dav/main" -mindepth 1 -maxdepth 1 -name '[a-v0-9]*')/"

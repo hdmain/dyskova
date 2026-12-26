@@ -82,6 +82,11 @@ fn digest(c: &Connection, keystore: &Keystore) -> Result<String> {
         "SELECT value FROM meta WHERE key = 'settings'",
         "SELECT COUNT(*), COUNT(orphaned_at) FROM chunks",
         "SELECT COUNT(*) FROM nodes WHERE purged = 1",
+        "SELECT name, user_id, token_hash FROM pbs_tokens ORDER BY name",
+        "SELECT disk, name FROM pbs_namespaces ORDER BY disk, name",
+        "SELECT id, protected, verified_at FROM pbs_snapshots ORDER BY id",
+        "SELECT snapshot, name, uuid, size FROM pbs_files ORDER BY snapshot, name",
+        "SELECT COUNT(*), COUNT(orphaned_at), MAX(id), SUM(damaged) FROM pbs_chunks",
     ] {
         let mut stmt = c.prepare(sql)?;
         let columns = stmt.column_count();

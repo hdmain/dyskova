@@ -2,11 +2,12 @@
 
 use crate::app::App;
 use crate::backup;
-use crate::meta;
+use crate::{meta, pbs};
 use anyhow::{Context, Result, bail};
 use bytes::Bytes;
 use dyskova_common::ids::{ChunkHash, Id};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 pub fn object_key(disk: Id, hash: ChunkHash) -> String {
     let hash = hash.to_string();
@@ -59,7 +60,7 @@ pub async fn adopt(app: &App, disk: Id, hashes: &[ChunkHash], device: Id) -> Res
 }
 
 /// Purges expired trash and deletes chunks nobody needs any more.
-pub async fn maintenance(app: &App) -> Result<()> {
+pub async fn maintenance(app: &Arc<App>) -> Result<()> {
     let settings = app.settings();
     let days = settings.trash_days;
     let purged = app.db.run(move |c| meta::purge_expired(c, days)).await?;
@@ -86,6 +87,7 @@ pub async fn maintenance(app: &App) -> Result<()> {
             }
         }
     }
+    removed += pbs::collect_garbage(app, before).await?;
     for (disk, storage) in app.db.read(|c| meta::deleted_disks(c, before))? {
         let store = app.store(&storage)?;
         if store.outage(&format!("data/{disk}")).is_some_and(|p| p.blocked) {

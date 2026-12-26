@@ -85,6 +85,53 @@ CREATE TABLE deleted_disks (
     at INTEGER NOT NULL
 ) WITHOUT ROWID;
 "#,
+    // Backups of Proxmox. `pbs_usage` always has the size of the chunks in use.
+    r#"
+CREATE TABLE pbs_tokens (
+    name TEXT PRIMARY KEY COLLATE NOCASE,
+    user_id BLOB NOT NULL REFERENCES users(id) ON DELETE CASCADE, token_hash BLOB NOT NULL,
+    created_at INTEGER NOT NULL, last_used INTEGER, last_addr TEXT
+) WITHOUT ROWID;
+CREATE TABLE pbs_namespaces (
+    disk BLOB NOT NULL REFERENCES disks(id) ON DELETE CASCADE, name TEXT NOT NULL,
+    PRIMARY KEY (disk, name)
+) WITHOUT ROWID;
+CREATE TABLE pbs_snapshots (
+    id INTEGER PRIMARY KEY, disk BLOB NOT NULL REFERENCES disks(id) ON DELETE CASCADE,
+    ns TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, time INTEGER NOT NULL,
+    owner TEXT NOT NULL, protected INTEGER NOT NULL DEFAULT 0, verified_at INTEGER,
+    verified_ok INTEGER, UNIQUE (disk, ns, kind, name, time)
+);
+CREATE TABLE pbs_files (
+    snapshot INTEGER NOT NULL REFERENCES pbs_snapshots(id) ON DELETE CASCADE, name TEXT NOT NULL,
+    size INTEGER NOT NULL, uuid BLOB NOT NULL, created_at INTEGER NOT NULL, content BLOB NOT NULL,
+    sizes BLOB, PRIMARY KEY (snapshot, name)
+);
+CREATE TABLE pbs_chunks (
+    id INTEGER PRIMARY KEY, disk BLOB NOT NULL REFERENCES disks(id) ON DELETE CASCADE,
+    digest BLOB NOT NULL, size INTEGER NOT NULL, stored INTEGER NOT NULL,
+    orphaned_at INTEGER, damaged INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (disk, digest)
+);
+CREATE INDEX pbs_chunks_orphaned ON pbs_chunks (orphaned_at) WHERE orphaned_at IS NOT NULL;
+CREATE TABLE pbs_unchecked (
+    disk BLOB PRIMARY KEY REFERENCES disks(id) ON DELETE CASCADE
+) WITHOUT ROWID;
+CREATE TABLE pbs_usage (
+    disk BLOB PRIMARY KEY REFERENCES disks(id) ON DELETE CASCADE, bytes INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE TRIGGER pbs_chunk_added AFTER INSERT ON pbs_chunks WHEN NEW.orphaned_at IS NULL BEGIN
+    INSERT INTO pbs_usage VALUES (NEW.disk, NEW.stored)
+        ON CONFLICT (disk) DO UPDATE SET bytes = bytes + excluded.bytes;
+END;
+CREATE TRIGGER pbs_chunk_removed AFTER DELETE ON pbs_chunks WHEN OLD.orphaned_at IS NULL BEGIN
+    UPDATE pbs_usage SET bytes = bytes - OLD.stored WHERE disk = OLD.disk;
+END;
+CREATE TRIGGER pbs_chunk_changed AFTER UPDATE OF stored, orphaned_at ON pbs_chunks BEGIN
+    UPDATE pbs_usage SET bytes = bytes + IIF(NEW.orphaned_at IS NULL, NEW.stored, 0)
+        - IIF(OLD.orphaned_at IS NULL, OLD.stored, 0) WHERE disk = NEW.disk;
+END;
+"#,
 ];
 
 pub struct Db {

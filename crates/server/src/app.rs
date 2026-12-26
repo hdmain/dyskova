@@ -56,6 +56,7 @@ pub struct App {
     vault: Mutex<Option<Arc<Vault>>>,
     stores: Mutex<Stores>,
     pub spools: Arc<Spools>,
+    pub pbs: crate::pbs::State,
     /// Only one metadata backup runs at a time.
     pub backup_lock: tokio::sync::Mutex<()>,
     seqs: Mutex<HashMap<Id, watch::Sender<u64>>>,
@@ -148,6 +149,7 @@ impl App {
             vault: Mutex::new(vault),
             stores: Mutex::default(),
             spools: Arc::new(Spools::open(dir)?),
+            pbs: Default::default(),
             backup_lock: tokio::sync::Mutex::default(),
             seqs: Mutex::default(),
             locks: Mutex::default(),

@@ -172,13 +172,18 @@ fn trash(c: &Connection, disk: Id, id: Id) -> Result<()> {
     Ok(())
 }
 
-pub fn used_bytes(c: &Connection, disk: Id) -> Result<u64> {
-    let used: i64 = c
+fn file_bytes(c: &Connection, disk: Id) -> Result<u64> {
+    let bytes: i64 = c
         .prepare_cached(
             "SELECT COALESCE(SUM(size), 0) FROM nodes WHERE disk = ?1 AND deleted_at IS NULL",
         )?
         .query_row([disk.0], |r| r.get(0))?;
-    Ok(used as u64)
+    Ok(bytes as u64)
+}
+
+/// Size of the files on a disk and of the Proxmox backups in it.
+pub fn used_bytes(c: &Connection, disk: Id) -> Result<u64> {
+    Ok(file_bytes(c, disk)? + crate::pbs::db::usage(c, disk)? as u64)
 }
 
 fn store_chunks(c: &Connection, disk: Id, id: Id, new: &ChunkList) -> Result<()> {
@@ -487,21 +492,23 @@ pub fn disk_seq(c: &Connection, disk: Id) -> Result<u64> {
 /// Disks a user may open.
 pub fn disks_for_user(c: &Connection, user: Id) -> Result<Vec<DiskInfo>> {
     let mut stmt = c.prepare_cached(
-        "SELECT id, name, virtual_size FROM disks
-         WHERE owner = ?1 OR id IN (SELECT disk FROM disk_access WHERE user_id = ?1) ORDER BY name",
+        "SELECT id, name, virtual_size, COALESCE((SELECT bytes FROM pbs_usage WHERE disk = id), 0)
+         FROM disks WHERE owner = ?1 OR id IN (SELECT disk FROM disk_access WHERE user_id = ?1) ORDER BY name",
     )?;
     let mut disks = stmt
         .query_map([user.0], |r| {
+            // Devices do not know the Proxmox backups, only that they leave less room.
+            let (size, backups): (i64, i64) = (r.get(2)?, r.get(3)?);
             Ok(DiskInfo {
                 id: blob_id(r, 0)?,
                 name: r.get(1)?,
-                virtual_size: r.get::<_, i64>(2)? as u64,
+                virtual_size: (size - backups).max(0) as u64,
                 used: 0,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     for disk in &mut disks {
-        disk.used = used_bytes(c, disk.id)?;
+        disk.used = file_bytes(c, disk.id)?;
     }
     Ok(disks)
 }

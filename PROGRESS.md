@@ -23,6 +23,32 @@ Work happens in five stages, one commit each. To resume, read this file, then
 - During development: a separate WSL distro named `dyskova-test` (Debian 13, systemd,
   FUSE) on the development PC. The results of the stages below come from there.
 
+## Version 0.5.0: backups of Proxmox
+
+The server can behave like a Proxmox Backup Server on a port of its own (`pbs`, `pbs_port`, off by
+default). Every virtual disk is a datastore, and backups go through the upload cache, the layers
+and the encryption like files. The panel has a page *Proxmox* with tokens, the values to enter in
+Proxmox VE and the list of backups.
+
+`tests/e2e/09_proxmox.sh` runs real programs of Proxmox VE in a container (Debian 13, no mocks):
+
+- `proxmox-backup-client` 4.2: backup, incremental backup, restore, encryption by the client, notes,
+  protection, namespaces, a full disk, `kill -9` of the server during a backup, a provider that
+  does not answer, and a restore onto a new server.
+- QEMU of Proxmox VE 11.1: three backups of a machine with a dirty bitmap, then `pbs-restore`.
+- The storage plug-in of Proxmox VE (`PBSPlugin.pm`): status, list, configuration, notes,
+  protection, retention, deletion.
+
+Not tested:
+
+- **A complete Proxmox VE installation** with its web interface, scheduled jobs and `vzdump`. The
+  parts it uses were tested one by one, see above.
+- Containers (LXC), live restore, restore of single files from the web interface.
+- Machines larger than 1 GB and backups over a slow connection.
+
+Found on the way: suite 06 could fail without a reason, because it searched the log for "423" and
+found it in a time.
+
 ## Version 0.4.1: folders are not shown as pending, builds on GitHub
 
 Explorer showed folders on Windows as "sync pending" although everything was sent. Windows

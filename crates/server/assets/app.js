@@ -257,6 +257,7 @@ const PAGES = {
   storages: { title: 'Storage', group: 'Data', admin: true, draw: storagesPage },
   trash: { title: 'Trash', group: 'Data', draw: trashPage },
   backups: { title: 'Backups', group: 'Data', admin: true, draw: backupsPage },
+  proxmox: { title: 'Proxmox', group: 'Data', draw: proxmoxPage },
   devices: { title: 'Devices', group: 'Access', draw: devicesPage },
   users: { title: 'Users', group: 'Access', admin: true, draw: usersPage },
   logs: { title: 'Logs', group: 'System', admin: true, draw: logsPage },
@@ -290,7 +291,7 @@ async function dashboardPage(main) {
     const open = box.querySelector('details')?.open;
     const sum = (k) => d.caches.reduce((a, c) => a + (c.stats[k] || 0), 0);
     const reads = sum('hits') + sum('misses');
-    const used = d.disks.reduce((a, x) => a + x.used, 0);
+    const used = d.disks.reduce((a, x) => a + x.used - x.backups, 0);
     const parts = [h('div', { className: 'tiles' },
       tile('Pending uploads', bytes(sum('pending_bytes')), `${counted(sum('pending_ops'), 'change')} waiting`),
       tile('Cache hit rate', percent(sum('hits'), reads), reads ? `${sum('hits').toLocaleString()} of ${reads.toLocaleString()} reads` : 'no reads yet'),
@@ -561,6 +562,62 @@ async function backupsPage(main) {
     h('p', { className: 'mono' }, 'dyskova-server restore --storage storage.json'))));
 }
 
+async function proxmoxPage(main) {
+  const note = h('div');
+  const how = h('div', { className: 'body' });
+  const line = (label, value, id) => h('tr', {}, h('th', { scope: 'row' }, label), h('td', { className: 'mono', id }, value));
+  let p;
+  const load = async () => {
+    p = await api('GET', '/proxmox');
+    note.replaceChildren(...(p.problem ? [h('div', { className: 'note error' }, icon('warn'), `Proxmox cannot connect: ${p.problem}`)] : []),
+      ...(p.enabled ? [] : [h('div', { className: 'note' }, icon('warn'), isAdmin() ? 'The service for Proxmox is off. Turn it on in the settings.' : 'The service for Proxmox is off. Ask an administrator to turn it on.')]));
+    how.replaceChildren(h('p', {}, 'In Proxmox VE open Datacenter, Storage, Add, Proxmox Backup Server and enter:'), h('table', { className: 'facts' }, h('tbody', {},
+      line('Server', `${location.hostname}:${p.port}`), line('Username', p.tokens.length ? p.tokens.map((x) => x.login).join(' or ') : 'the name of a token, create one below'),
+      line('Password', 'the secret of the token'), line('Datastore', p.datastores.map((d) => d.datastore).join(' or ') || 'create a virtual disk first'), line('Fingerprint', p.fingerprint, 'fingerprint'))));
+    return p;
+  };
+  const backups = table({
+    empty: 'There is no Proxmox backup yet.', load: async () => (await load()).backups, refresh: 15,
+    columns: [
+      { title: 'Made', value: (b) => -b['backup-time'], show: (b) => date(b['backup-time']) },
+      { title: 'Machine', value: (b) => `${b['backup-type']}/${b['backup-id']}`, show: (b) => `${b['backup-type']}/${b['backup-id']}` },
+      { title: 'Disk', value: (b) => b.disk, show: (b) => (b.ns ? `${b.disk}, ${b.ns}` : b.disk) },
+      { title: 'Size', right: true, value: (b) => b.size, show: (b) => bytes(b.size) },
+      { title: 'Notes', value: (b) => b.comment || '', show: (b) => b.comment || '–' },
+      { title: 'State', show: (b) => [b.verification && b.verification.state !== 'ok' && badge('bad', 'Damaged'), b.protected ? badge('ok', 'Protected') : badge('off', 'Not protected')] },
+    ],
+    tools: [
+      { text: 'Protect', icon: 'key', needs: (b) => !b.protected, run: async (b) => { await api('PUT', `/proxmox/backups/${b.id}`, { protected: true }); backups.reload(); } },
+      { text: 'Unprotect', icon: 'off', needs: (b) => b.protected, run: async (b) => { await api('PUT', `/proxmox/backups/${b.id}`, { protected: false }); backups.reload(); } },
+      { text: 'Delete', icon: 'remove', needs: (b) => !b.protected, run: (b) => ask('Delete backup', `The backup of ${b['backup-type']}/${b['backup-id']} from ${date(b['backup-time'])} is deleted. This cannot be undone.`, 'Delete for good', async () => { await api('DELETE', `/proxmox/backups/${b.id}`); toast('Backup deleted'); backups.reload(); }) },
+    ],
+  });
+  const tokens = table({
+    empty: 'There is no token yet. Proxmox needs one to sign in.', key: (x) => x.name, load: async () => (await load()).tokens,
+    columns: [
+      { title: 'Username in Proxmox', value: (x) => x.login, show: (x) => h('span', { className: 'mono' }, x.login) },
+      { title: 'Created', value: (x) => x.created_at, show: (x) => date(x.created_at) },
+      { title: 'Last used', value: (x) => -(x.last_used || 0), show: (x) => ago(x.last_used) },
+      { title: 'Address', value: (x) => x.address || '', show: (x) => x.address || '–' },
+    ],
+    tools: [
+      { text: 'Create token', icon: 'add', run: async () => {
+        const people = isAdmin() ? await api('GET', '/users') : [];
+        const fields = [{ name: 'name', label: 'Name', value: 'proxmox', required: true, hint: 'Letters, digits and . _ -' }];
+        if (people.length > 1) fields.push({ name: 'user', label: 'Belongs to', type: 'select', value: me.session.id, options: people.map((u) => [u.id, u.name]), hint: 'Proxmox sees the virtual disks of this person.' });
+        formDialog('Create token', fields, 'Create', async (v) => {
+          const made = await api('POST', '/proxmox/tokens', v);
+          tokens.reload();
+          dialog('Token created', [h('p', {}, 'Username'), h('div', { className: 'secret mono', id: 'token-login' }, made.login), h('p', {}, 'Password'), h('div', { className: 'secret mono', id: 'token-secret' }, made.secret),
+            h('p', { className: 'muted' }, 'The password is shown only now.')]);
+        });
+      } },
+      { text: 'Delete token', icon: 'remove', needs: () => true, run: (x) => ask(`Delete ${x.login}`, 'Proxmox can no longer sign in with it. The backups stay.', 'Delete', async () => { await api('DELETE', `/proxmox/tokens/${encodeURIComponent(x.name)}`); toast('Token deleted'); tokens.reload(); }) },
+    ],
+  });
+  main.append(note, backups.node, h('section', { className: 'panel' }, h('h2', {}, 'Connect Proxmox'), how), tokens.node);
+}
+
 async function devicesPage(main) {
   const t = table({
     empty: 'No device is paired yet.', load: () => api('GET', '/devices'), refresh: 10,
@@ -676,6 +733,9 @@ async function settingsPage(main) {
       { name: 'backup', label: 'Back up automatically', type: 'check', value: v.backup, hint: 'An encrypted copy goes to every storage a disk uses.' },
       { name: 'backup_minutes', label: 'Minutes between backups', type: 'number', min: 1, max: 1440, value: v.backup_interval_secs / 60, hint: 'Only made when something changed.' },
       { name: 'backup_keep', label: 'Copies to keep', type: 'number', min: 2, max: 1000, value: v.backup_keep }]],
+    ['Proxmox', [
+      { name: 'pbs', label: 'Accept backups from Proxmox', type: 'check', value: v.pbs, hint: 'Works like a Proxmox Backup Server. Every virtual disk is a datastore.' },
+      { name: 'pbs_port', label: 'Port (TCP)', type: 'number', min: 1024, max: 65535, value: v.pbs_port, hint: 'Proxmox uses 8007 unless told otherwise.' }]],
   ];
   const fields = groups.flatMap((g) => g[1]);
   const form = buildForm(fields, 'Save settings', async (n) => {

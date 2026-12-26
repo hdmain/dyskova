@@ -72,6 +72,10 @@ pub struct Settings {
     pub backup_interval_secs: u64,
     /// Newest copies to keep, besides one for each of the last seven days.
     pub backup_keep: u32,
+    /// Lets Proxmox store its backups on the disks, as on a Proxmox Backup Server.
+    pub pbs: bool,
+    /// Its TCP port, on the same address as the web panel.
+    pub pbs_port: u16,
 }
 
 impl Default for Settings {
@@ -90,6 +94,8 @@ impl Default for Settings {
             backup: true,
             backup_interval_secs: 900,
             backup_keep: 10,
+            pbs: false,
+            pbs_port: 8007,
         }
     }
 }
@@ -118,6 +124,10 @@ impl Settings {
         }
         if !(2..=1000).contains(&self.backup_keep) {
             bail!("backup_keep must be between 2 and 1000");
+        }
+        // The service has no right to use lower ones.
+        if self.pbs_port < 1024 {
+            bail!("pbs_port must be between 1024 and 65535");
         }
         Ok(())
     }

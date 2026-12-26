@@ -16,6 +16,7 @@ programs ─ FUSE / Explorer folder ─ client ══ QUIC or TCP, TLS 1.3 ═�
 - **Client** (Linux and Windows): background program and the command `dyskova`; on Windows
   also an icon in the taskbar.
 - **Storage:** local folders, S3, WebDAV, FTP with TLS, Google Drive.
+- **Proxmox:** the server can act as a Proxmox Backup Server.
 
 [PROGRESS.md](PROGRESS.md) lists what was tested and what was not.
 [DECISIONS.md](DECISIONS.md) explains why things work the way they do.
@@ -26,14 +27,14 @@ Debian 12 or newer, or Ubuntu 22.04 or newer. Build the packages first
 ([below](#build)), then:
 
 ```sh
-sudo apt install ./dyskova-server_0.4.1_amd64.deb     # or _arm64.deb
+sudo apt install ./dyskova-server_0.5.0_amd64.deb     # or _arm64.deb
 sudo -u dyskova dyskova-server setup-code
 ```
 
 Or with Docker:
 
 ```sh
-docker load -i dyskova-server_0.4.1_amd64.docker.tar
+docker load -i dyskova-server_0.5.0_amd64.docker.tar
 docker compose -f packaging/compose.yaml up -d
 docker exec dyskova-server dyskova-server setup-code
 ```
@@ -50,7 +51,8 @@ and follow the steps:
 Next, add a storage, a *crypt* storage on top of it, and a virtual disk on the crypt
 storage. Disks whose data would reach a provider without encryption are refused.
 
-Open these ports in the firewall: 7443 UDP and TCP for clients, 8443 TCP for the panel.
+Open these ports in the firewall: 7443 UDP and TCP for clients, 8443 TCP for the panel, and
+8007 TCP if [Proxmox](#backups-of-proxmox) stores its backups here.
 
 ### Storage folders on the server
 
@@ -106,7 +108,7 @@ app in the console. Google Drive was not tested with a real account.
 ### Linux
 
 ```sh
-sudo apt install ./dyskova-client_0.4.1_amd64.deb
+sudo apt install ./dyskova-client_0.5.0_amd64.deb
 sudo install -d -o "$USER" /mnt/dyskova
 sudo systemctl enable --now "dyskova-client@$USER"
 ```
@@ -116,7 +118,7 @@ sudo systemctl enable --now "dyskova-client@$USER"
 Windows 10 (version 1809 or newer) or 11, with the folder on an NTFS drive. Nothing else is
 needed.
 
-1. Install `dyskova-client_0.4.1_x64.msi`. The installer is not signed, so Windows shows a
+1. Install `dyskova-client_0.5.0_x64.msi`. The installer is not signed, so Windows shows a
    warning, and it asks for an administrator. Using Dyskova later does not.
 2. Dyskova asks for the address of your server and a pairing code; see below for the code.
 3. Choose a disk and how much space it may use on this computer.
@@ -171,6 +173,37 @@ If two devices change the same file, both versions are kept. The second one is n
 If the cache is full of changes that are not uploaded yet, writing gets slower and finally
 fails with "no space left on device". Changes that wait for their upload are never removed.
 
+## Backups of Proxmox
+
+Proxmox VE can store backups of virtual machines and containers on a virtual disk. The server
+behaves like a Proxmox Backup Server, so nothing has to be installed on the Proxmox side.
+Backups go to the upload cache of the server first and then, encrypted, to the storage of the disk.
+
+1. On the page *Settings*, turn on *Accept backups from Proxmox*. The port is 8007 unless you
+   change it. With commands: `dyskova-server settings pbs=true pbs_port=8007`.
+2. On the page *Proxmox*, create a token. Its password is shown once.
+3. In Proxmox VE open *Datacenter → Storage → Add → Proxmox Backup Server* and enter the values
+   that the page *Proxmox* shows: server (`ADDRESS:PORT`), username (`NAME@pbs!TOKEN`), password,
+   datastore and fingerprint. Or on the command line:
+
+```sh
+pvesm add pbs dyskova --server SERVER --port 8007 --datastore DISK --username 'NAME@pbs!TOKEN' \
+    --password SECRET --fingerprint AA:BB:... --content backup
+```
+
+- Every virtual disk is a datastore. A token opens the disks of its owner and those shared with
+  them. Passwords do not work here, because they would go around the second factor.
+- After the first backup only changed blocks are sent. Equal blocks are stored once per disk.
+- Backups are not files on the disk, so they do not appear in Explorer or in `/mnt/dyskova`. The
+  page *Proxmox* lists them. They use the space of the disk, and devices see a disk that is
+  smaller by that much.
+- Retention, notes, protection, namespaces and the encryption of Proxmox work. Jobs on the server
+  such as verification, synchronisation, tape and garbage collection do not exist. Unused blocks
+  go away by themselves, after the time under *Hours before unused data is deleted*.
+  `dyskova-server disk check --read DISK` reads and checks all blocks, and Proxmox shows the result.
+- A backup needs room in the upload cache, or it runs at the speed of the provider. A provider
+  that does not answer holds a backup up for 10 minutes, then the backup fails.
+
 ## Configuration
 
 `/etc/dyskova/server.toml` holds what the server needs to start. Restart the service after
@@ -186,7 +219,7 @@ a change.
 
 Everything else is on the page *Settings*, or in `dyskova-server settings`: transport and
 cipher suites, bandwidth limits, days in the trash, encryption method
-(XChaCha20-Poly1305 or AES-256-GCM), upload cache and metadata backups.
+(XChaCha20-Poly1305 or AES-256-GCM), upload cache, metadata backups and the service for Proxmox.
 
 Layers go in this order: chunker → compress → crypt → storage. *Union* joins several
 storages or mirrors them, *combine* arranges storages as folders, and *alias* points to a
@@ -289,7 +322,7 @@ scripts/package-msi.sh target/release/dyskova.exe    # on Linux or WSL
 `scripts/package.sh` needs Docker with buildx, and builds for x86_64 and ARM64.
 
 GitHub does the same for every push (`.github/workflows/build.yml`): the packages are attached to
-the run. A tag such as `v0.4.1` publishes them as a release.
+the run. A tag such as `v0.5.0` publishes them as a release.
 
 ## Test
 

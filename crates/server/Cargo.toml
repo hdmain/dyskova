@@ -20,13 +20,18 @@ blake3.workspace = true
 bytes.workspace = true
 chacha20poly1305 = "0.11"
 clap.workspace = true
+crc32fast = "1"
 libc = "0.2"
 data-encoding = "2"
 futures.workspace = true
 hex.workspace = true
 hkdf = "0.13"
+hyper = { version = "1", features = ["http1", "http2", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+form_urlencoded = "1"
 opendal = { version = "0.60", features = ["services-gdrive", "services-s3", "services-webdav"] }
 parking_lot.workspace = true
+percent-encoding = "2"
 postcard.workspace = true
 qrcode = { version = "0.15", default-features = false, features = ["svg"] }
 quinn.workspace = true

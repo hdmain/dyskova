@@ -44,6 +44,6 @@ COPY --from=build /out/root/etc/dyskova /etc/dyskova
 COPY --from=build --chown=10001:10001 /out/root/var/lib/dyskova /var/lib/dyskova
 USER 10001:10001
 VOLUME /var/lib/dyskova
-EXPOSE 7443/udp 7443/tcp 8443/tcp
+EXPOSE 7443/udp 7443/tcp 8443/tcp 8007/tcp
 ENTRYPOINT ["/usr/bin/dyskova-server"]
 CMD ["run"]

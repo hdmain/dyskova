@@ -61,7 +61,7 @@ fn ok() -> ApiResult {
     Ok(Json(done()))
 }
 
-fn id(text: &str) -> ApiResult<Id> {
+pub fn id(text: &str) -> ApiResult<Id> {
     let mut raw = [0; 16];
     hex::decode_to_slice(text, &mut raw).map_err(|_| ApiError::bad("invalid id"))?;
     Ok(Id(raw))
@@ -282,19 +282,21 @@ fn disk_rows(c: &Connection, user: &User) -> Result<Vec<Value>> {
              (SELECT COUNT(*) FROM nodes WHERE disk = d.id AND deleted_at IS NULL AND kind = 0),
              (SELECT COALESCE(SUM(size), 0) FROM chunks WHERE disk = d.id),
              (SELECT COUNT(*) FROM nodes WHERE disk = d.id AND deleted_at IS NOT NULL
-                  AND purged = 0 AND kind != 1)
+                  AND purged = 0 AND kind != 1),
+             COALESCE((SELECT bytes FROM pbs_usage WHERE disk = d.id), 0)
          FROM disks d JOIN users u ON u.id = d.owner
          WHERE ?1 OR d.owner = ?2
              OR EXISTS (SELECT 1 FROM disk_access WHERE disk = d.id AND user_id = ?2)
          ORDER BY d.name",
         params![user.role == Role::Admin, user.id.0],
         |r| {
+            let backups: i64 = r.get(11)?;
             Ok(json!({
-                "id": hex_id(r, 0)?, "name": r.get::<_, String>(1)?,
+                "id": hex_id(r, 0)?, "name": r.get::<_, String>(1)?, "backups": backups,
                 "owner": r.get::<_, String>(2)?, "owner_id": hex_id(r, 6)?,
                 "storage": r.get::<_, String>(3)?, "size": r.get::<_, i64>(4)?,
-                "created_at": r.get::<_, i64>(5)?, "used": r.get::<_, i64>(7)?,
-                "files": r.get::<_, i64>(8)?, "stored": r.get::<_, i64>(9)?,
+                "created_at": r.get::<_, i64>(5)?, "used": r.get::<_, i64>(7)? + backups,
+                "files": r.get::<_, i64>(8)?, "stored": r.get::<_, i64>(9)? + backups,
                 "trash": r.get::<_, i64>(10)?,
             }))
         },

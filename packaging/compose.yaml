@@ -2,7 +2,7 @@
 # First start:               docker exec dyskova-server dyskova-server setup-code
 services:
   dyskova-server:
-    image: dyskova-server:0.2.2
+    image: dyskova-server:0.5.0
     container_name: dyskova-server
     restart: unless-stopped
     read_only: true
@@ -13,6 +13,8 @@ services:
       - "7443:7443/udp"
       - "7443:7443/tcp"
       - "8443:8443/tcp"
+      # Only needed when Proxmox stores backups here.
+      - "8007:8007/tcp"
     volumes:
       - dyskova-data:/var/lib/dyskova
 
